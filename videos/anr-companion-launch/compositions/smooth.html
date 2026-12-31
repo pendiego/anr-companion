@@ -1,0 +1,36 @@
+<template>
+  <style>
+    @font-face { font-family: "Inter Film"; src: url("assets/fonts/Inter-SemiBold.ttf"); font-weight: 600; }
+    @font-face { font-family: "Inter Film"; src: url("assets/fonts/Inter-Medium.ttf"); font-weight: 500; }
+    #root { position: absolute; inset: 0; overflow: hidden; font-family: "Inter Film"; font-weight: 600; letter-spacing: -0.04em; line-height: 1; }
+    .full { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
+    .w { display: inline-block; white-space: pre; }
+    .sub { font-weight: 500; letter-spacing: -0.02em; }
+    #root { background: #14203f; color: #fff; }
+    .line { position: absolute; left: 96px; bottom: 92px; }
+    .line h1 { font-size: 140px; font-weight: 600; margin: 0; }
+    .line .sub { font-size: 44px; margin-top: 26px; }
+  </style>
+  <div id="root" data-composition-id="smooth" data-width="1920" data-height="1080">
+
+    <div id="smooth-world" class="full">
+      <video id="smooth-game" class="clip full" data-start="0" data-duration="2.3" data-track-index="0" src="assets/video/smooth.mp4" muted playsinline></video>
+    </div>
+    <div id="smooth-a" class="line">
+      <h1><span class="w">This </span><span class="w">is </span><span class="w">240 </span><span class="w">FPS</span></h1>
+      <p class="sub"><span class="w">Four </span><span class="w">times </span><span class="w">the </span><span class="w">frames, </span><span class="w">same </span><span class="w">¼ </span><span class="w">speed</span></p>
+    </div>
+  </div>
+  <script>
+    (() => {
+      const tl = gsap.timeline({ paused: true });
+      // Words sharpen in place, one after the other, and leave together.
+      const say = (sel, at) => tl.fromTo(sel + " .w", { opacity: 0, filter: "blur(10px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.2, stagger: 0.06, ease: "power2.out" }, at);
+      const hush = (sel, at) => tl.to(sel, { opacity: 0, filter: "blur(10px)", duration: 0.14, ease: "power2.in" }, at);
+
+      tl.fromTo("#smooth-world", { scale: 1.09, filter: "blur(14px)" }, { scale: 1, filter: "blur(0px)", duration: 0.6, ease: "expo.out" }, 0);
+      say("#smooth-a", 0.02);
+      window.__timelines["smooth"] = tl;
+    })();
+  </script>
+</template>
