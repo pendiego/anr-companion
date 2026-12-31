@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-62F5CD?labelColor=101820" alt="MIT license"></a>
-  <img src="https://img.shields.io/badge/platform-Windows-62F5CD?labelColor=101820" alt="Windows">
-  <img src="https://img.shields.io/badge/built_with-Rust_%2B_GPUI-62F5CD?labelColor=101820" alt="Built with Rust and GPUI">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-FFFFFF?labelColor=101820" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/platform-Windows-FFFFFF?labelColor=101820" alt="Windows">
+  <img src="https://img.shields.io/badge/built_with-Rust_%2B_GPUI-FFFFFF?labelColor=101820" alt="Built with Rust and GPUI">
 </p>
 
 <p align="center">
