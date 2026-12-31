@@ -565,6 +565,11 @@ fn config_sets_an_invalid_file_aside() {
     config.games.entry("steam:1".into()).or_default().hud_enabled = false;
     config.save(&path).unwrap();
     assert_eq!(Config::load(&path), (config, false));
+    // The tour is for a first run, not for somebody updating from a version without it.
+    assert!(!Config::default().onboarded);
+    assert_eq!(Config::default().language.locale(), "en");
+    fs::write(&path, "start_with_windows = false").unwrap();
+    assert!(Config::load(&path).0.onboarded);
 }
 
 #[test]
@@ -733,4 +738,26 @@ fn glass_ignores_a_paused_game() {
     let mut pixels: Vec<u8> = (0..80 * 40).flat_map(|i| [if i % 80 < 40 { 0 } else { 255 }; 4]).collect();
     pixels[..80 * 4 * 8].fill(200);
     assert!(!still.resembles(&Backdrop::new(pixels, 80, 40, false).unwrap()));
+}
+
+#[test]
+fn app_updates_only_go_forward() {
+    use anr_companion::selfupdate::{newer, swap};
+    assert!(newer("v0.2.0", "0.1.0"));
+    assert!(newer("v0.10.0", "0.9.0"));
+    for tag in ["v0.1.0", "v0.0.9", "0.2.0", "v0.2.0-beta", "FG-V.B20"] {
+        assert!(!newer(tag, "0.1.0"), "{tag}");
+    }
+
+    let dir = std::env::temp_dir().join(format!("anr-swap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (exe, new) = (dir.join("app.exe"), dir.join("app.new"));
+    std::fs::write(&exe, "old").unwrap();
+    // A missing download leaves the program where it was.
+    assert!(swap(&exe, &new).is_err());
+    assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old");
+    std::fs::write(&new, "new").unwrap();
+    swap(&exe, &new).unwrap();
+    assert_eq!(std::fs::read_to_string(&exe).unwrap(), "new");
+    std::fs::remove_dir_all(dir).unwrap();
 }

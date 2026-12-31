@@ -10,6 +10,7 @@ pub mod hotkeys;
 pub mod ini;
 pub mod install;
 pub mod platform;
+pub mod selfupdate;
 pub mod state;
 pub mod telemetry;
 pub mod theme;

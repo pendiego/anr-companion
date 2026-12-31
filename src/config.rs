@@ -12,11 +12,11 @@ use crate::hotkeys::Shortcuts;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Language {
-    #[default]
     #[serde(rename = "system")]
     System,
     #[serde(rename = "pt-BR")]
     PtBr,
+    #[default]
     #[serde(rename = "en")]
     En,
 }
@@ -164,7 +164,12 @@ pub struct Config {
     pub start_with_windows: bool,
     /// Update ANR in the games by itself.
     pub auto_update: bool,
+    /// Update the app itself.
+    pub auto_update_app: bool,
     pub tray_notice_shown: bool,
+    /// The tour was seen. A settings file from before there was one belongs to somebody who knows the app.
+    #[serde(default = "seen")]
+    pub onboarded: bool,
     pub shortcuts: Shortcuts,
     pub hud: Hud,
     pub manual_games: Vec<ManualGame>,
@@ -177,13 +182,19 @@ impl Default for Config {
             language: Language::default(),
             start_with_windows: false,
             auto_update: true,
+            auto_update_app: true,
             tray_notice_shown: false,
+            onboarded: false,
             shortcuts: Shortcuts::default(),
             hud: Hud::default(),
             manual_games: Vec::new(),
             games: BTreeMap::new(),
         }
     }
+}
+
+fn seen() -> bool {
+    true
 }
 
 impl Config {

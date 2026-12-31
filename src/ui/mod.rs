@@ -4,6 +4,7 @@ pub mod games;
 pub mod hud;
 mod install;
 pub mod material;
+mod onboarding;
 mod overlay;
 mod preferences;
 mod shortcuts;
@@ -14,7 +15,7 @@ pub use overlay::sample as overlay_sample;
 use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement,
+    App, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement,
     Render, StatefulInteractiveElement as _, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
@@ -26,7 +27,10 @@ use gpui_component::{
 use gpui_kit_assets::IconName;
 use rust_i18n::t;
 
-use self::material::{Liquid, Motion, Scene};
+use self::{
+    material::{Liquid, Motion, Scene},
+    onboarding::Onboarding,
+};
 use crate::{
     game::{InstallKind, Layout},
     glass::Backdrop,
@@ -81,6 +85,8 @@ pub struct Menu {
     /// The glass has something to show, so it can appear.
     ready: bool,
     closing: bool,
+    /// The tour, in place of the pages.
+    onboarding: Option<Onboarding>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -107,6 +113,7 @@ impl Menu {
         ];
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        let onboarding = (!over_game && !state.read(cx).config.onboarded).then(Onboarding::new);
         let mut menu = Menu {
             state,
             over_game,
@@ -126,8 +133,9 @@ impl Menu {
             scene: Scene::default(),
             liquids: HashMap::new(),
             open: Rc::default(),
-            ready: !over_game,
+            ready: !over_game && onboarding.is_none(),
             closing: false,
+            onboarding,
             focus,
             _subscriptions: subscriptions,
         };
@@ -331,7 +339,9 @@ impl Menu {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.capturing.is_some() {
+        if self.onboarding.is_some() {
+            self.onboarding_key(event, window, cx);
+        } else if self.capturing.is_some() {
             self.capture(&event.keystroke, cx);
             cx.stop_propagation();
         } else if event.keystroke.key == "escape" && !window.has_active_dialog(cx) {
@@ -369,8 +379,37 @@ impl Menu {
     }
 }
 
+/// The desktop window's column, starting with its title bar.
+fn desktop() -> Div {
+    static IMPULSO: std::sync::LazyLock<Arc<gpui::Image>> = std::sync::LazyLock::new(|| {
+        Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            include_bytes!("../../assets/impulso.png").to_vec(),
+        ))
+    });
+    div().relative().size_full().flex().flex_col().child(TitleBar::new().child(
+        div().flex().items_center().gap(px(8.))
+            .child(gpui::img(IMPULSO.clone()).size(px(24.)))
+            .child(div().font_weight(gpui::FontWeight::MEDIUM).child(t!("app.name").into_owned())),
+    ))
+}
+
 impl Render for Menu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = div()
+            .id("menu")
+            .relative()
+            .size_full()
+            .font_family(theme::FONT)
+            .text_color(theme::TEXT)
+            .text_size(px(15.))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key));
+        if let Some(tour) = self.onboarding.take() {
+            let (tour, view) = self.onboarding_view(tour, window, cx);
+            self.onboarding = Some(tour);
+            return root.child(material::window_glass(&self.scene)).child(desktop().child(view));
+        }
         let page = match self.page {
             Page::Games => self.games_page(cx).into_any_element(),
             Page::Overlay => self.overlay_page(window, cx).into_any_element(),
@@ -411,15 +450,6 @@ impl Render for Menu {
                     .opacity(content(panel_open))
                     .child(page),
             );
-        let root = div()
-            .id("menu")
-            .relative()
-            .size_full()
-            .font_family(theme::FONT)
-            .text_color(theme::TEXT)
-            .text_size(px(15.))
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::on_key));
         if self.over_game {
             // Floating rail on the left, panel in the middle, everything else is the game.
             root.child(div().absolute().inset_0().bg(theme::SCRIM).opacity(rail_open.clamp(0., 1.))).child(
@@ -444,23 +474,8 @@ impl Render for Menu {
                     ),
             )
         } else {
-            static IMPULSO: std::sync::LazyLock<Arc<gpui::Image>> = std::sync::LazyLock::new(|| {
-                Arc::new(gpui::Image::from_bytes(
-                    gpui::ImageFormat::Png,
-                    include_bytes!("../../assets/impulso.png").to_vec(),
-                ))
-            });
             root.child(material::window_glass(&self.scene)).child(
-                div()
-                    .relative()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .child(TitleBar::new().child(
-                        div().flex().items_center().gap(px(8.))
-                            .child(gpui::img(IMPULSO.clone()).size(px(24.)))
-                            .child(div().font_weight(gpui::FontWeight::MEDIUM).child(t!("app.name").into_owned())),
-                    ))
+                desktop()
                     .child(div().flex_none().flex().justify_center().pb(px(16.)).child(rail))
                     .child(
                         div()
@@ -471,7 +486,10 @@ impl Render for Menu {
                             .gap(px(20.))
                             .px(px(20.))
                             .pb(px(16.))
-                            .when(self.page == Page::Games, |d| d.child(self.game_list(cx)))
+                            .when(self.page == Page::Games, |d| {
+                                let list = div().flex_none().flex().opacity(content(panel_open));
+                                d.child(list.child(self.game_list(cx)))
+                            })
                             .child(panel),
                     ),
             )

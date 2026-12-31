@@ -1,10 +1,13 @@
 //! The overlay page: a live HUD preview and its controls.
 
-use std::time::Instant;
+use std::{
+    sync::{Arc, LazyLock},
+    time::Instant,
+};
 
 use gpui::{
-    AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement, StatefulInteractiveElement as _,
-    Styled, StyledImage as _, Window, div, prelude::FluentBuilder as _, px,
+    AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement, RenderImage,
+    StatefulInteractiveElement as _, Styled, StyledImage as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     slider::{SliderEvent, SliderState},
@@ -26,6 +29,18 @@ use crate::{
 fn key<T: serde::Serialize>(prefix: &str, value: T) -> String {
     let name = serde_json::to_value(value).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
     format!("{prefix}.{name}")
+}
+
+/// The landscape that stands in for a game.
+pub(super) fn horizon() -> Arc<RenderImage> {
+    static HORIZON: LazyLock<Arc<RenderImage>> = LazyLock::new(|| {
+        let mut pixels = image::load_from_memory(include_bytes!("../../assets/horizon.jpg")).unwrap().into_rgba8();
+        for pixel in pixels.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
+    });
+    HORIZON.clone()
 }
 
 /// Example numbers for the preview.
@@ -89,13 +104,6 @@ impl Menu {
         // The preview draws the real HUD at the chosen corner.
         let metrics = sample();
         let (h, v) = cfg.position.anchor();
-        static HORIZON: std::sync::LazyLock<std::sync::Arc<gpui::RenderImage>> = std::sync::LazyLock::new(|| {
-            let mut pixels = image::load_from_memory(include_bytes!("../../assets/horizon.jpg")).unwrap().into_rgba8();
-            for pixel in pixels.pixels_mut() {
-                pixel.0.swap(0, 2);
-            }
-            std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(pixels)]))
-        });
         let now = Instant::now();
         let preview = div()
             .relative()
@@ -103,7 +111,7 @@ impl Menu {
             .h(hud::window_size(&metrics, &cfg, now).height.max(px(220.)))
             .rounded(px(18.))
             .overflow_hidden()
-            .child(gpui::img(HORIZON.clone()).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Cover))
+            .child(gpui::img(horizon()).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Cover))
             .p(px(hud::MARGIN))
             .flex()
             .flex_col()
