@@ -3,7 +3,7 @@
 
 use std::{borrow::Cow, sync::Arc};
 
-use gpui::{App, FontFeatures, Hsla, Rgba, px};
+use gpui::{App, FontFeatures, Hsla, Rgba, TextRenderingMode, px};
 use gpui_component::{Theme, ThemeMode};
 
 use crate::config::Accent;
@@ -57,6 +57,8 @@ pub fn init(cx: &mut App) {
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         log::warn!("Inter did not load: {error}");
     }
+    // ClearType needs dual-source blending, and some GPU drivers draw that text invisible (#7).
+    cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
     Theme::change(ThemeMode::Dark, None, cx);
     Theme::update(cx, |theme| {
         theme.font_family = FONT.into();
