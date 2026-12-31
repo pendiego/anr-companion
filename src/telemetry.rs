@@ -1,0 +1,298 @@
+//! Metrics read from ANR's logs (and `pacing-*.csv`). The DLL has no IPC.
+//! The line prefix is unknown, so every pattern matches anywhere in the line.
+
+use std::{
+    collections::VecDeque,
+    fs,
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    sync::LazyLock,
+    time::{Duration, Instant, SystemTime},
+};
+
+use regex::Regex;
+
+/// Measurements older than this show as `—`, never as 0.
+pub const STALE: Duration = Duration::from_secs(25);
+pub const HISTORY: usize = 120;
+const FIRST_READ: u64 = 4 << 20;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Metrics {
+    pub fps_real: Option<f32>,
+    pub fps_shown: Option<f32>,
+    pub low_1: Option<f32>,
+    pub frame_ms: Option<f32>,
+    pub sr_ms: Option<f32>,
+    pub rr_ms: Option<f32>,
+    pub fg_ms: Option<f32>,
+    pub multiplier: Option<u8>,
+    pub render: Option<(u32, u32)>,
+    pub output: Option<(u32, u32)>,
+    pub recording_since: Option<Instant>,
+    pub warning: Option<String>,
+    pub history: VecDeque<f32>,
+    pub updated: Option<Instant>,
+    pacing_at: Option<Instant>,
+    /// Last rows from `pacing-*.csv`: while fresh, they outrank the log's `pacing` line.
+    csv_at: Option<Instant>,
+    cost_at: [Option<Instant>; 3],
+}
+
+fn regex(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("static pattern")
+}
+
+static RESOLUTION: LazyLock<Regex> = LazyLock::new(|| regex(r"feature \d+: (\d+)x(\d+) to (\d+)x(\d+), flags"));
+static COST: LazyLock<Regex> = LazyLock::new(|| regex(r"evaluates,.*\bours ([\d.]+) ms GPU"));
+static PACING: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"pacing: (\d+) real frames in ([\d.]+) s, interval median ([\d.]+) p99 ([\d.]+)")
+});
+static MULTI: LazyLock<Regex> = LazyLock::new(|| regex(r"multi-frame count \d+ \((\d+)X\) from evaluate"));
+static FG_COST: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"GPU ms \(medians\): frame in ([\d.]+) pair ([\d.]+), per generated frame phase ([\d.]+) out ([\d.]+), (\d+)X")
+});
+static RECORD_STOP: LazyLock<Regex> = LazyLock::new(|| regex(r"RECORD (\([^)]*\) )?stopped"));
+static WARNING: LazyLock<Regex> = LazyLock::new(|| regex(r"ours does not run \((.*)\); fallback"));
+
+impl Metrics {
+    pub fn parse_line(&mut self, line: &str, now: Instant) {
+        let num = |c: &regex::Captures, i: usize| c[i].parse::<f32>().ok();
+        let size = |c: &regex::Captures, i: usize| Some((c[i].parse().ok()?, c[i + 1].parse().ok()?));
+        if let Some(c) = PACING.captures(line) {
+            if self.csv_at.is_some_and(|at| now.saturating_duration_since(at) <= STALE) {
+                return;
+            }
+            let (Some(frames), Some(seconds), Some(median), Some(p99)) =
+                (num(&c, 1), num(&c, 2), num(&c, 3), num(&c, 4))
+            else {
+                return;
+            };
+            if seconds <= 0. {
+                return;
+            }
+            self.fps_real = Some(frames / seconds);
+            self.low_1 = (p99 > 0.).then(|| 1000. / p99);
+            self.push_frame(median, now);
+        } else if let Some(c) = COST.captures(line) {
+            let rr = line.split(|ch: char| !ch.is_ascii_alphanumeric()).any(|w| w == "RR");
+            if let Some(ms) = num(&c, 1) {
+                let slot = usize::from(rr);
+                *(if rr { &mut self.rr_ms } else { &mut self.sr_ms }) = Some(ms);
+                self.cost_at[slot] = Some(now);
+                self.warning = None;
+                self.updated = Some(now);
+            }
+        } else if let Some(c) = FG_COST.captures(line) {
+            let (Some(a), Some(b), Some(phase), Some(out), Some(k)) =
+                (num(&c, 1), num(&c, 2), num(&c, 3), num(&c, 4), c[5].parse::<u8>().ok())
+            else {
+                return;
+            };
+            self.fg_ms = Some(a + b + f32::from(k.saturating_sub(1)) * (phase + out));
+            self.multiplier = Some(k);
+            self.cost_at[2] = Some(now);
+            self.warning = None;
+            self.updated = Some(now);
+        } else if let Some(c) = MULTI.captures(line) {
+            self.multiplier = c[1].parse().ok();
+        } else if let Some(c) = RESOLUTION.captures(line) {
+            self.render = size(&c, 1);
+            self.output = size(&c, 3);
+            self.updated = Some(now);
+        } else if line.contains("RECORD started") {
+            self.recording_since.get_or_insert(now);
+        } else if RECORD_STOP.is_match(line) {
+            self.recording_since = None;
+        } else if let Some(c) = WARNING.captures(line) {
+            self.warning = Some(c[1].to_owned());
+            self.updated = Some(now);
+        }
+    }
+
+    fn push_frame(&mut self, ms: f32, now: Instant) {
+        self.frame_ms = Some(ms);
+        if self.history.len() == HISTORY {
+            self.history.pop_front();
+        }
+        self.history.push_back(ms);
+        self.pacing_at = Some(now);
+        self.updated = Some(now);
+    }
+
+    /// What to show at `now`: derived values filled in, stale measurements dropped.
+    pub fn view(&self, now: Instant) -> Metrics {
+        let fresh = |at: Option<Instant>| at.is_some_and(|at| now.saturating_duration_since(at) <= STALE);
+        let mut m = self.clone();
+        if !fresh(m.pacing_at) {
+            (m.fps_real, m.low_1, m.frame_ms) = (None, None, None);
+        }
+        if !fresh(m.cost_at[0]) {
+            m.sr_ms = None;
+        }
+        if !fresh(m.cost_at[1]) {
+            m.rr_ms = None;
+        }
+        if !fresh(m.cost_at[2]) {
+            m.fg_ms = None;
+        }
+        m.fps_shown = m.fps_real.zip(m.multiplier).map(|(fps, k)| fps * f32::from(k));
+        m
+    }
+
+    /// Total ANR GPU time per real frame.
+    pub fn anr_ms(&self) -> Option<f32> {
+        [self.sr_ms, self.rr_ms, self.fg_ms].into_iter().flatten().reduce(|a, b| a + b)
+    }
+
+    pub fn has_data(&self) -> bool {
+        self.fps_real.is_some() || self.anr_ms().is_some() || self.render.is_some()
+    }
+}
+
+/// Incremental reader of the newest matching file in one folder.
+struct Tail {
+    dir: PathBuf,
+    prefix: &'static str,
+    suffix: &'static str,
+    path: PathBuf,
+    offset: u64,
+    partial: Vec<u8>,
+}
+
+impl Tail {
+    fn new(dir: &Path, prefix: &'static str, suffix: &'static str) -> Tail {
+        Tail { dir: dir.to_owned(), prefix, suffix, path: PathBuf::new(), offset: 0, partial: Vec::new() }
+    }
+
+    fn newest(&self) -> Option<(SystemTime, u64, PathBuf)> {
+        fs::read_dir(&self.dir)
+            .ok()?
+            .flatten()
+            .filter(|e| {
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with(self.prefix) && name.ends_with(self.suffix)
+            })
+            .filter_map(|e| {
+                // `DirEntry::metadata` is cached from the listing on Windows and lags behind a growing log.
+                let meta = fs::metadata(e.path()).ok()?;
+                Some((meta.modified().ok()?, meta.len(), e.path()))
+            })
+            .max_by_key(|(modified, ..)| *modified)
+    }
+
+    /// Complete lines appended since the last call. A cut line waits for the rest.
+    fn read(&mut self, line: &mut impl FnMut(&str)) {
+        let Some((modified, len, path)) = self.newest() else { return };
+        if path != self.path {
+            let first = self.path.as_os_str().is_empty();
+            // A log that was already old when we started belongs to a past session.
+            let old = first && modified.elapsed().is_ok_and(|age| age > STALE);
+            self.offset = if old { len } else if first { len.saturating_sub(FIRST_READ) } else { 0 };
+            self.path = path;
+            self.partial.clear();
+            // A CSV joined midway still needs its header row.
+            if self.offset > 0 && self.suffix == ".csv" {
+                let mut header = String::new();
+                if let Ok(file) = fs::File::open(&self.path)
+                    && BufReader::new(file).read_line(&mut header).is_ok()
+                {
+                    line(header.trim_end());
+                }
+            }
+        } else if len < self.offset {
+            self.offset = 0;
+            self.partial.clear();
+        }
+        if len <= self.offset {
+            return;
+        }
+        let Ok(mut file) = fs::File::open(&self.path) else { return };
+        if file.seek(SeekFrom::Start(self.offset)).is_err() {
+            return;
+        }
+        let Ok(read) = file.take(len - self.offset).read_to_end(&mut self.partial) else { return };
+        self.offset += read as u64;
+        let Some(end) = self.partial.iter().rposition(|&b| b == b'\n') else { return };
+        for raw in self.partial[..end].split(|&b| b == b'\n') {
+            line(String::from_utf8_lossy(raw).trim_end_matches('\r'));
+        }
+        self.partial.drain(..=end);
+    }
+}
+
+#[derive(Default)]
+struct CsvColumns {
+    at: usize,
+    interval: usize,
+    index: usize,
+}
+
+/// Follows one game's logs. Call [`Monitor::poll`] once a second.
+pub struct Monitor {
+    logs: Vec<Tail>,
+    csv: Vec<Tail>,
+    columns: Option<CsvColumns>,
+    /// `(at_ms, real_interval_ms)` of the last 10 s.
+    frames: VecDeque<(f64, f32)>,
+    metrics: Metrics,
+}
+
+impl Monitor {
+    pub fn new(dirs: &[PathBuf]) -> Monitor {
+        Monitor {
+            logs: dirs.iter().map(|d| Tail::new(d, "", ".log")).collect(),
+            csv: dirs.iter().map(|d| Tail::new(d, "pacing-", ".csv")).collect(),
+            columns: None,
+            frames: VecDeque::new(),
+            metrics: Metrics::default(),
+        }
+    }
+
+    pub fn poll(&mut self, now: Instant) -> Metrics {
+        let (metrics, columns, frames) = (&mut self.metrics, &mut self.columns, &mut self.frames);
+        let mut min_index = u64::MAX;
+        let mut rows = Vec::new();
+        for tail in &mut self.csv {
+            let previous = tail.path.clone();
+            tail.read(&mut |line| {
+                let cells: Vec<&str> = line.split(',').map(str::trim).collect();
+                let column = |name: &str| cells.iter().position(|c| *c == name);
+                if let (Some(at), Some(interval), Some(index)) =
+                    (column("at_ms"), column("real_interval_ms"), column("index"))
+                {
+                    *columns = Some(CsvColumns { at, interval, index });
+                } else if let Some(c) = columns {
+                    let cell = |i: usize| cells.get(i).and_then(|v| v.parse::<f64>().ok());
+                    if let (Some(at), Some(interval), Some(index)) = (cell(c.at), cell(c.interval), cell(c.index)) {
+                        min_index = min_index.min(index as u64);
+                        rows.push((index as u64, at, interval as f32));
+                    }
+                }
+            });
+            if previous != tail.path {
+                frames.clear();
+            }
+        }
+        frames.extend(rows.iter().filter(|r| r.0 == min_index && r.2 > 0.).map(|r| (r.1, r.2)));
+        if let Some(&(last, _)) = frames.back().filter(|_| !rows.is_empty()) {
+            while frames.front().is_some_and(|f| f.0 < last - 10_000.) {
+                frames.pop_front();
+            }
+            let second = frames.iter().rev().take_while(|f| f.0 >= last - 1000.);
+            let (sum, count) = second.fold((0., 0u32), |(s, n), f| (s + f.1, n + 1));
+            let mean = sum / count as f32;
+            let mut sorted: Vec<f32> = frames.iter().map(|f| f.1).collect();
+            sorted.sort_by(f32::total_cmp);
+            metrics.csv_at = Some(now);
+            metrics.fps_real = Some(1000. / mean);
+            metrics.low_1 = Some(1000. / sorted[(sorted.len() - 1) * 99 / 100]);
+            metrics.push_frame(mean, now);
+        }
+        for tail in &mut self.logs {
+            tail.read(&mut |line| metrics.parse_line(line, now));
+        }
+        metrics.view(now)
+    }
+}

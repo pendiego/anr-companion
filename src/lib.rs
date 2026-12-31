@@ -1,0 +1,16 @@
+//! ANR Companion: overlay and settings menu for Apex Neural Rendering.
+
+rust_i18n::i18n!("locales", fallback = "en");
+
+pub mod config;
+pub mod game;
+pub mod glass;
+pub mod hotkeys;
+pub mod ini;
+pub mod install;
+pub mod platform;
+pub mod state;
+pub mod telemetry;
+pub mod theme;
+pub mod ui;
+pub mod updater;

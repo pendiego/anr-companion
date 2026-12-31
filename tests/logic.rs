@@ -1,0 +1,546 @@
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use anr_companion::{
+    config::{Config, Saved},
+    game::{Game, InstallKind, fields},
+    glass::{Backdrop, Lens, Look, Pane},
+    hotkeys::{self, Action, Shortcuts},
+    ini::IniFile,
+    install,
+    state::AppState,
+    telemetry::{Metrics, Monitor},
+    ui::material,
+    updater::Latest,
+};
+use sha2::{Digest, Sha256};
+
+/// Read at run time too: a test `.exe` cross-built here runs elsewhere.
+fn manifest() -> PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| env!("CARGO_MANIFEST_DIR").into(), PathBuf::from)
+}
+
+/// A fresh directory per test, removed on drop.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new(name: &str) -> Temp {
+        let dir = std::env::temp_dir().join(format!("anr-companion-test-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Temp(dir)
+    }
+
+    fn file(&self, path: &str, content: &[u8]) -> PathBuf {
+        let path = self.0.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, content).unwrap();
+        path
+    }
+
+    fn fixture(&self, path: &str, name: &str) -> PathBuf {
+        self.file(path, &fs::read(manifest().join("tests/fixtures").join(name)).unwrap())
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn changed_lines(a: &str, b: &str) -> Vec<String> {
+    assert_eq!(a.lines().count(), b.lines().count());
+    a.lines().zip(b.lines()).filter(|(a, b)| a != b).map(|(_, b)| b.to_owned()).collect()
+}
+
+#[test]
+fn ini_changes_only_the_asked_lines() {
+    let t = Temp::new("ini");
+    let anr = t.fixture("anr.ini", "anr.ini");
+    let before = fs::read_to_string(&anr).unwrap();
+    IniFile::update(&anr, &[(None, "sr", "0")]).unwrap();
+    assert_eq!(changed_lines(&before, &fs::read_to_string(&anr).unwrap()), ["sr = 0"]);
+    assert_eq!(fs::read_to_string(t.0.join("anr.ini.companion.bak")).unwrap(), before);
+
+    // Empty values keep the file's spelling in both directions.
+    IniFile::update(&anr, &[(None, "record_dir", r"D:\rec")]).unwrap();
+    assert!(fs::read_to_string(&anr).unwrap().contains("record_dir = D:\\rec\n"));
+    IniFile::update(&anr, &[(None, "record_dir", "")]).unwrap();
+    assert!(fs::read_to_string(&anr).unwrap().contains("record_dir =\n"));
+
+    let opti = t.fixture("OptiScaler.ini", "OptiScaler.ini");
+    let before = fs::read_to_string(&opti).unwrap();
+    IniFile::update(&opti, &[(Some("FrameGen"), "FGInput", "nofg")]).unwrap();
+    assert_eq!(changed_lines(&before, &fs::read_to_string(&opti).unwrap()), ["FGInput=nofg"]);
+}
+
+#[test]
+fn ini_keeps_crlf_bom_and_adds_missing_keys() {
+    let t = Temp::new("crlf");
+    let path = t.file("a.ini", "\u{feff}[A]\r\nx=1\r\n\r\n; about B\r\n[B]\r\ny=2\r\n".as_bytes());
+    IniFile::update(&path, &[(Some("A"), "z", "3"), (Some("C"), "w", "4")]).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "\u{feff}[A]\r\nx=1\r\nz=3\r\n\r\n; about B\r\n[B]\r\ny=2\r\n[C]\r\nw=4\r\n"
+    );
+}
+
+#[test]
+fn ini_update_keeps_a_change_made_outside() {
+    let t = Temp::new("race");
+    let path = t.file("a.ini", b"a = 1\nb = 1\n");
+    let loaded = IniFile::load(&path).unwrap();
+    assert_eq!(loaded.get(None, "a"), Some("1"));
+    fs::write(&path, "a = 1\nb = 9\n").unwrap();
+    IniFile::update(&path, &[(None, "a", "2")]).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "a = 2\nb = 9\n");
+}
+
+const PACING: &str = "[12:00:01] pacing: 600 real frames in 10.0 s, interval median 16.60 p99 25.00 max 30.00 ms";
+
+#[test]
+fn telemetry_reads_pacing_and_costs() {
+    let now = Instant::now();
+    let mut m = Metrics::default();
+    for line in [
+        "x SR feature 1: 1920x1080 to 3840x2160, flags 0x2b, quality 1, ours",
+        "x SR feature 1: 120 evaluates, 0 skipped, ours 1.234 ms GPU (median of 120)",
+        "x RR feature 2: 120 evaluates, ours 2.000 ms GPU (median of 120)",
+        "multi-frame count 3 (4X) from evaluate 7",
+        "final GPU ms (medians): frame in 1.0 pair 2.0, per generated frame phase 0.5 out 0.25, 4X",
+        PACING,
+    ] {
+        m.parse_line(line, now);
+    }
+    let v = m.view(now);
+    assert_eq!((v.fps_real, v.fps_shown, v.low_1), (Some(60.), Some(240.), Some(40.)));
+    assert_eq!((v.sr_ms, v.rr_ms, v.fg_ms), (Some(1.234), Some(2.0), Some(3.0 + 3.0 * 0.75)));
+    assert_eq!((v.render, v.output), (Some((1920, 1080)), Some((3840, 2160))));
+
+    let stale = m.view(now + Duration::from_secs(26));
+    assert_eq!((stale.fps_real, stale.fps_shown, stale.sr_ms, stale.fg_ms), (None, None, None, None));
+
+    m.parse_line("x RECORD started", now);
+    assert!(m.recording_since.is_some());
+    m.parse_line("x RECORD (D3D12, x) stopped (key): 3 s in y", now);
+    assert!(m.recording_since.is_none());
+    m.parse_line("x SR feature 1: ours does not run (no program (1x1)); fallback nvidia", now);
+    assert_eq!(m.warning.as_deref(), Some("no program (1x1)"));
+
+    let mut sr_only = Metrics::default();
+    sr_only.parse_line("SR feature 1: 5 evaluates, ours 1.0 ms GPU (median of 5)", now);
+    assert_eq!(sr_only.view(now).fps_real, None);
+}
+
+#[test]
+fn telemetry_tail_handles_cut_lines_and_new_logs() {
+    let t = Temp::new("tail");
+    let log = t.file("anr/a.log", b"");
+    let mut monitor = Monitor::new(&[t.0.join("anr")]);
+    let (head, rest) = PACING.split_at(40);
+    let mut file = fs::OpenOptions::new().append(true).open(&log).unwrap();
+    write!(file, "{head}").unwrap();
+    assert_eq!(monitor.poll(Instant::now()).fps_real, None);
+    write!(file, "{rest}\r\n").unwrap();
+    assert_eq!(monitor.poll(Instant::now()).fps_real, Some(60.));
+
+    std::thread::sleep(Duration::from_millis(20));
+    t.file("anr/b.log", PACING.replace("600 real", "300 real").as_bytes());
+    fs::OpenOptions::new().append(true).open(t.0.join("anr/b.log")).unwrap().write_all(b"\n").unwrap();
+    assert_eq!(monitor.poll(Instant::now()).fps_real, Some(30.));
+}
+
+#[test]
+fn telemetry_csv_outranks_the_log() {
+    let t = Temp::new("csv");
+    let mut rows = String::from("at_ms,real_interval_ms,cpu_ms,index,count\n");
+    for i in 0..100 {
+        rows += &format!("{},10.0,1,0,2\n{},99.0,1,1,2\n", i * 10, i * 10 + 5);
+    }
+    t.file("anr/pacing-1.csv", rows.as_bytes());
+    t.file("anr/a.log", format!("{PACING}\n").as_bytes());
+    let m = Monitor::new(&[t.0.join("anr")]).poll(Instant::now());
+    assert_eq!((m.fps_real, m.frame_ms, m.history.len()), (Some(100.), Some(10.), 1));
+}
+
+fn exe(t: &Temp, path: &str, size: usize) {
+    t.file(path, &vec![0; size]);
+}
+
+#[test]
+fn game_detects_each_install_kind() {
+    let cases = [
+        ("none", None, InstallKind::None),
+        ("standalone", Some("anr/anr.ini"), InstallKind::Standalone),
+        ("opti", Some("OptiScaler/anr_optiscaler_install.json"), InstallKind::OptiScaler),
+        (
+            "addon",
+            Some("OptiScaler/custom/Apex Neural Rendering/anr_optiscaler_addon.json"),
+            InstallKind::OptiScalerAddon,
+        ),
+    ];
+    for (name, marker, kind) in cases {
+        let t = Temp::new(name);
+        exe(&t, "bin/game.exe", 10);
+        exe(&t, "bin/launcher.exe", 1000);
+        t.file("bin/nvngx_dlss.dll", b"");
+        t.file("EasyAntiCheat/x", b"");
+        if let Some(marker) = marker {
+            t.file(&format!("bin/{marker}"), b"{}");
+        }
+        let game = Game::inspect(None, name.into(), t.0.clone(), None, true).unwrap();
+        assert_eq!(game.exe_dir, t.0.join("bin"), "{name}");
+        assert_eq!(game.kind, kind, "{name}");
+        assert!(game.has_dlss && game.anti_cheat, "{name}");
+        assert_eq!(game.layout().anr_inis().len(), match kind {
+            InstallKind::None => 0,
+            InstallKind::Standalone => 1,
+            _ => 2,
+        });
+    }
+}
+
+#[test]
+fn game_prefers_the_shipping_exe() {
+    let t = Temp::new("shipping");
+    exe(&t, "Engine/big.exe", 1000);
+    exe(&t, "G/Binaries/Win64/G-Win64-Shipping.exe", 10);
+    assert_eq!(anr_companion::game::find_exe_dir(&t.0), Some(t.0.join("G/Binaries/Win64")));
+}
+
+#[test]
+fn game_fields_write_the_right_files() {
+    let t = Temp::new("fields");
+    exe(&t, "game.exe", 10);
+    t.file("OptiScaler/anr_optiscaler_install.json", b"{}");
+    let base = "OptiScaler/custom/Apex Neural Rendering";
+    let sr = t.fixture(&format!("{base}/dlss/anr_sr.ini"), "anr_sr.ini");
+    let fg = t.fixture(&format!("{base}/dlssg/nr_fg.ini"), "nr_fg.ini");
+    let opti = t.fixture("OptiScaler.ini", "OptiScaler.ini");
+    let game = Game::inspect(None, "g".into(), t.0.clone(), None, true).unwrap();
+    let layout = game.layout();
+    let field = |id| fields(game.kind).find(|f| f.id == id).unwrap();
+
+    field("auto_dumps").write(&layout, "0").unwrap();
+    for path in [&sr, &fg] {
+        assert_eq!(IniFile::load(path).unwrap().get(None, "auto_dumps"), Some("0"));
+    }
+    let get = |key| IniFile::load(&opti).unwrap().get(Some("FrameGen"), key).map(str::to_owned);
+    field("fg").write(&layout, "None").unwrap();
+    assert_eq!(get("FGNvngxReplacement").as_deref(), Some("None"));
+    field("fg").write(&layout, "Apex Neural Rendering").unwrap();
+    assert_eq!(get("FGInput").as_deref(), Some("nvngxfg"));
+    assert_eq!(get("FGNvngxReplacement").as_deref(), Some("Apex Neural Rendering"));
+    field("fps_limit").write(&layout, "0").unwrap();
+    assert_eq!(field("fps_limit").read(&layout).as_deref(), Some("auto"));
+}
+
+fn package(t: &Temp, entries: &[&str]) -> (PathBuf, String) {
+    let path = t.0.join("p.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+    for name in entries {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"x").unwrap();
+    }
+    zip.finish().unwrap();
+    let hash = Sha256::digest(fs::read(&path).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
+    (path, hash)
+}
+
+#[test]
+fn install_rejects_bad_downloads() {
+    let t = Temp::new("zip");
+    let (zip, _) = package(&t, &["install.ps1"]);
+    let dest = t.0.join("out");
+    assert!(matches!(install::verify_and_extract(&zip, &"0".repeat(64), &dest), Err(install::Error::Hash)));
+    assert!(!zip.exists() && !dest.exists());
+
+    let (zip, hash) = package(&t, &["install.ps1", "../x"]);
+    assert!(install::verify_and_extract(&zip, &hash, &dest).is_err());
+    assert!(!dest.exists() && !t.0.join("x").exists());
+
+    let (zip, hash) = package(&t, &["game/anr/anr.ini"]);
+    install::verify_and_extract(&zip, &hash, &dest).unwrap();
+    assert!(dest.join("game/anr/anr.ini").is_file());
+}
+
+#[test]
+fn updates_keep_settings_and_undo_failures() {
+    let t = Temp::new("update");
+    exe(&t, "game.exe", 10);
+    t.file("OptiScaler/anr_optiscaler_install.json", b"{}");
+    let library = t.file("OptiScaler/custom/lib.dll", b"old");
+    let proxy = t.file("dxgi.dll", b"old");
+    let opti = t.file("OptiScaler.ini", b"[Upscalers]\nDx12Upscaler=dlss\n[FrameGen]\nFGInput=nvngxfg\nMode=1\n");
+    let stock = t.file("stock.ini", b"[Upscalers]\nDx12Upscaler=auto\n[FrameGen]\nFGInput=nvngxfg\nMode=1\n");
+    let fresh = "; new\n[Upscalers]\nDx12Upscaler=auto\n[FrameGen]\nFGInput=nvngxfg\nMode=2\nNew=1\n";
+    let install = || {
+        fs::write(&opti, fresh)?;
+        fs::write(&proxy, b"new")?;
+        Ok(fs::write(&library, b"new")?)
+    };
+    let read = |path: &PathBuf| fs::read_to_string(path).unwrap();
+
+    // The script dies after wrecking the install.
+    let before = read(&opti);
+    let result = install::replace(InstallKind::OptiScaler, &t.0, Some(&stock), || {
+        install()?;
+        fs::remove_dir_all(t.0.join("OptiScaler"))?;
+        Err(install::Error::Script("no".into()))
+    });
+    assert!(matches!(result, Err(install::Error::Script(_))));
+    assert_eq!((read(&opti), read(&proxy), read(&library)), (before, "old".into(), "old".into()));
+
+    // What the user changed stays; what they never touched follows the release.
+    install::replace(InstallKind::OptiScaler, &t.0, Some(&stock), install).unwrap();
+    assert_eq!(read(&opti), fresh.replace("Dx12Upscaler=auto", "Dx12Upscaler=dlss"));
+    assert_eq!((read(&proxy), read(&library)), ("new".into(), "new".into()));
+}
+
+#[test]
+fn updates_are_due_only_where_anr_is_older() {
+    let t = Temp::new("due");
+    exe(&t, "old/game.exe", 10);
+    t.fixture("old/anr/anr.ini", "anr.ini");
+    exe(&t, "plain/game.exe", 10);
+    let mut state = AppState::new(t.0.join("config.toml"));
+    assert!(state.config.auto_update);
+    let game = |id: &str| Game::inspect(Some(id.into()), id.into(), t.0.join(id), None, true).unwrap();
+    state.set_games(vec![game("old"), game("plain")]);
+    assert_eq!(state.outdated("old"), None, "nothing known yet");
+    let saved = state.config.games["old"].saved.clone();
+    assert!(!saved.is_empty());
+
+    state.latest = Latest::Ready(install::Release { tag: "v2".into(), assets: Vec::new() }.into());
+    assert_eq!((state.outdated("old"), state.outdated("plain")), (Some("v2"), None));
+    state.updated("old", "v2".into());
+    assert_eq!(state.outdated("old"), None);
+    assert_eq!(state.config.games["old"].saved, saved, "the old overlay can still come back");
+}
+
+#[test]
+fn shortcuts_refuse_conflicts_and_spell_keys() {
+    let mut s = Shortcuts::default();
+    assert_eq!(s.set(Action::Capture, "F6"), Err(Action::Record));
+    assert_eq!(s.capture, "F7");
+    assert_eq!(s.set(Action::Record, "F11"), Err(Action::ToggleHud));
+    assert_eq!(s.set(Action::ToggleHud, "Ctrl+F11"), Err(Action::OpenMenu));
+    assert_eq!(s.set(Action::ToggleHud, "Ctrl+F6"), Ok(()));
+    assert_eq!(s.set(Action::Compare, ""), Ok(()));
+    // The DLL takes one key: modifiers are dropped.
+    assert_eq!(s.set(Action::Compare, "Ctrl+Home"), Ok(()));
+    assert_eq!(s.compare, "Home");
+    assert_eq!(hotkeys::opti_key("Insert"), "0x2D");
+    assert_eq!(hotkeys::opti_key(""), "-1");
+    assert_eq!(hotkeys::dll_key("F24"), "F24");
+    assert_eq!(hotkeys::dll_key("Home"), "0x24");
+    assert_eq!(hotkeys::chord(true, false, false, "f11").as_deref(), Some("Ctrl+F11"));
+    assert_eq!(hotkeys::chord(false, false, false, "pageup").as_deref(), Some("PageUp"));
+    assert_eq!(hotkeys::chord(false, false, false, "f").as_deref(), Some("F"));
+    assert_eq!(hotkeys::chord(false, false, false, "shift"), None);
+}
+
+#[test]
+fn overlay_takeover_is_reversible() {
+    let t = Temp::new("overlay");
+    exe(&t, "game.exe", 10);
+    let ini = t.fixture("anr/anr.ini", "anr.ini");
+    let original = fs::read_to_string(&ini).unwrap();
+    let game = Game::inspect(None, "g".into(), t.0.clone(), None, true).unwrap();
+    let mut saved = Saved::new();
+    hotkeys::take_overlay(&game.layout(), &mut saved).unwrap();
+    hotkeys::take_overlay(&game.layout(), &mut saved).unwrap();
+    let file = IniFile::load(&ini).unwrap();
+    for (key, value) in [("overlay", "0"), ("overlay_key", ""), ("profile", "1"), ("summary_seconds", "2")] {
+        assert_eq!(file.get(None, key), Some(value), "{key}");
+    }
+    hotkeys::restore_overlay(&game.layout(), &mut saved).unwrap();
+    assert_eq!(fs::read_to_string(&ini).unwrap(), original);
+    assert_eq!(saved, BTreeMap::new());
+}
+
+#[test]
+fn config_sets_an_invalid_file_aside() {
+    let t = Temp::new("config");
+    let path = t.file("config.toml", b"language = 3");
+    assert_eq!(Config::load(&path), (Config::default(), true));
+    assert!(t.0.join("config.invalid.toml").exists());
+    let mut config = Config::default();
+    config.games.entry("steam:1".into()).or_default().hud_enabled = false;
+    config.save(&path).unwrap();
+    assert_eq!(Config::load(&path), (config, false));
+}
+
+#[test]
+fn locales_have_the_same_keys() {
+    let text = fs::read_to_string(manifest().join("locales/app.yml")).unwrap();
+    let mut keys: Vec<(&str, Vec<&str>)> = Vec::new();
+    for line in text.lines().filter(|l| !l.starts_with('_') && !l.trim().is_empty()) {
+        match line.strip_prefix("  ") {
+            Some(entry) => keys.last_mut().unwrap().1.push(entry.split_once(':').unwrap().0),
+            None => keys.push((line.trim_end_matches(':'), Vec::new())),
+        }
+    }
+    for (key, locales) in keys {
+        assert_eq!(locales, ["en", "pt-BR"], "{key}");
+    }
+}
+
+/// The official scripts on a fake game folder. Windows only, run by hand:
+/// `ANR_PACKAGES=<dir with standalone.zip, standalone.sha256, ...> logic.exe --ignored`
+#[cfg(windows)]
+#[test]
+#[ignore = "needs the release packages"]
+fn official_scripts_install_and_uninstall() {
+    let packages = PathBuf::from(std::env::var_os("ANR_PACKAGES").expect("ANR_PACKAGES"));
+    let read = |path: &std::path::Path| fs::read(path).unwrap();
+    for (name, kind) in [
+        ("standalone", InstallKind::Standalone),
+        ("optiscaler-full", InstallKind::OptiScaler),
+        ("optiscaler-addon", InstallKind::OptiScalerAddon),
+    ] {
+        let t = Temp::new(name);
+        let zip = t.file("p.zip", &read(&packages.join(format!("{name}.zip"))));
+        let sha = fs::read_to_string(packages.join(format!("{name}.sha256"))).unwrap();
+        let package = t.0.join("package");
+        install::verify_and_extract(&zip, sha.trim(), &package).unwrap();
+        // A space in the path, as in real game folders.
+        let dir = t.0.join("Fake Game");
+        t.file("Fake Game/game.exe", b"MZ");
+        let dll = t.file("Fake Game/_nvngx.dll", b"the original dll");
+        if kind == InstallKind::OptiScalerAddon {
+            t.fixture("Fake Game/OptiScaler.ini", "OptiScaler.ini");
+        }
+
+        install::run_script(&package, "install.ps1", &dir).unwrap();
+        let game = Game::inspect(None, name.into(), dir.clone(), None, true).unwrap();
+        assert_eq!(game.kind, kind, "{name}");
+        let layout = game.layout();
+        let mut saved = Saved::new();
+        hotkeys::adopt(game.kind, &layout, &Shortcuts::default(), &mut saved).unwrap();
+        fields(game.kind).find(|f| f.id == "sr").unwrap().write(&layout, "0").unwrap();
+        let sr = IniFile::load(layout.sr.as_ref().unwrap()).unwrap();
+        assert_eq!((sr.get(None, "sr"), sr.get(None, "overlay")), (Some("0"), Some("0")), "{name}");
+
+        // Updating keeps every setting, even those the official script resets.
+        let fg = fields(game.kind).find(|f| f.id == "fg").unwrap();
+        let off = if kind == InstallKind::Standalone { "0" } else { "None" };
+        fg.write(&layout, off).unwrap();
+        let library = layout.sr.as_ref().unwrap().with_file_name("path_table.json");
+        let shipped = fs::read(&library).ok();
+        if shipped.is_some() {
+            fs::write(&library, b"an older one").unwrap();
+        }
+        install::update(&package, kind, &dir, None).unwrap();
+        assert_eq!(fg.read(&layout).as_deref(), Some(off), "{name}");
+        let sr = IniFile::load(layout.sr.as_ref().unwrap()).unwrap();
+        assert_eq!((sr.get(None, "sr"), sr.get(None, "overlay")), (Some("0"), Some("0")), "{name}");
+        assert_eq!(fs::read(&library).ok(), shipped, "{name}: files replaced");
+
+        // A loaded library stops the update before anything changes.
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            let ini = layout.sr.as_ref().unwrap();
+            let _in_use = fs::OpenOptions::new().read(true).share_mode(1).open(ini).unwrap();
+            let before = read(ini);
+            assert!(install::update(&package, kind, &dir, None).is_err());
+            assert_eq!(read(ini), before, "{name}");
+        }
+
+        install::run_script(&package, "uninstall.ps1", &dir).unwrap();
+        assert_eq!(read(&dll), b"the original dll", "{name}");
+        assert_eq!(Game::inspect(None, name.into(), dir, None, true).unwrap().kind, InstallKind::None);
+        println!("{name}: installed, configured, updated and uninstalled; _nvngx.dll restored");
+    }
+}
+
+/// Black on the left half, white on the right.
+fn halves() -> Backdrop {
+    let pixels = (0..80 * 40).flat_map(|i| [if i % 80 < 40 { 0 } else { 255 }; 4]).collect();
+    Backdrop::new(pixels, 80, 40, false).unwrap()
+}
+
+const LOOK: Look = Look { band: 20., bend: 60., tint: 0.64, rim: 0.4, lift: 0., color: 0.35 };
+
+fn glass_pixel(backdrop: &Backdrop, look: Look, origin: [f32; 2], at: [f32; 2]) -> [u8; 4] {
+    let pane = Pane { origin, size: [300., 200.], radius: 24., window: [800., 400.], look };
+    let out = Lens::new(backdrop, &pane, [at[0], at[1], 1., 1.], [1, 1]).show(backdrop);
+    [out[0], out[1], out[2], out[3]]
+}
+
+#[test]
+fn glass_bends_light_at_its_edge_only() {
+    let backdrop = halves();
+    // The pane's left edge sits 30 px left of the white half: its rim shows light from further in.
+    let rim = glass_pixel(&backdrop, LOOK, [370., 100.], [1., 100.]);
+    // The same spot on screen, seen through the flat middle of a pane further left.
+    let flat = glass_pixel(&backdrop, LOOK, [221., 100.], [150., 100.]);
+    assert!(rim[1] > flat[1].saturating_add(40), "rim {rim:?}, flat {flat:?}");
+}
+
+#[test]
+fn glass_keeps_white_text_readable_over_white() {
+    let white = Backdrop::new(vec![255; 64 * 64 * 4], 64, 64, false).unwrap();
+    let linear = |c: u8| (f32::from(c) / 255.).powf(2.2);
+    for (look, contrast) in [(material::PANEL, 7.), (material::RAIL, 7.), (material::DROP, 4.5)] {
+        let pixel = glass_pixel(&white, look, [100., 100.], [150., 100.]);
+        let luminance = 0.0722 * linear(pixel[0]) + 0.7152 * linear(pixel[1]) + 0.2126 * linear(pixel[2]);
+        assert!(1.05 / (luminance + 0.05) > contrast, "{look:?}: {pixel:?}");
+    }
+}
+
+#[test]
+fn glass_is_neutral_in_the_middle_and_true_at_the_edge() {
+    let red = Backdrop::new([0, 0, 255, 255].repeat(64 * 64), 64, 64, false).unwrap();
+    let spread = |at: [f32; 2]| {
+        let pixel = glass_pixel(&red, material::PANEL, [100., 100.], at);
+        i32::from(pixel[2]) - i32::from(pixel[1])
+    };
+    assert!(spread([150., 100.]) * 3 < spread([2., 100.]), "{} {}", spread([150., 100.]), spread([2., 100.]));
+}
+
+#[test]
+fn glass_has_round_corners_and_refuses_bad_buffers() {
+    let backdrop = halves();
+    let pane = Pane { origin: [300., 80.], size: [300., 200.], radius: 24., window: [800., 400.], look: LOOK };
+    let lens = Lens::new(&backdrop, &pane, [0., 0., 300., 200.], [300, 200]);
+    let pixels = lens.show(&backdrop);
+    // Outside the rounded corner there is no glass; along the edge there is.
+    let alpha = |x: usize, y: usize| pixels[(y * 300 + x) * 4 + 3];
+    assert_eq!([alpha(0, 0), alpha(299, 199), alpha(150, 0), alpha(150, 100)], [0, 0, 255, 255]);
+
+    // A picture of another shape needs a new lens.
+    let other = Backdrop::new(vec![9; 64 * 64 * 4], 64, 64, false).unwrap();
+    assert!(lens.fits(&halves()) && !lens.fits(&other));
+    assert!(Backdrop::new(vec![0; 12], 2, 2, false).is_none());
+    assert!(Backdrop::new(vec![0; 64], 64, 64, false).is_none());
+}
+
+/// Bending near the picture's own borders must not read outside it.
+#[test]
+fn glass_stays_inside_the_picture() {
+    for (width, height, cover) in [(16, 16, false), (1280, 720, false), (1920, 620, true), (300, 900, true)] {
+        let backdrop = Backdrop::new(vec![128; width * height * 4], width, height, cover).unwrap();
+        for origin in [[-40., -40.], [0., 0.], [700., 300.]] {
+            let look = Look { bend: 400., ..material::PANEL };
+            let pane = Pane { origin, size: [140., 140.], radius: 24., window: [800., 400.], look };
+            let pixels = Lens::new(&backdrop, &pane, [-1., -1., 142., 142.], [142, 142]).show(&backdrop);
+            assert_eq!(pixels.len(), 142 * 142 * 4);
+        }
+    }
+}
+
+#[test]
+fn glass_ignores_a_paused_game() {
+    let still = halves();
+    assert!(still.resembles(&halves()));
+    let mut pixels: Vec<u8> = (0..80 * 40).flat_map(|i| [if i % 80 < 40 { 0 } else { 255 }; 4]).collect();
+    pixels[..80 * 4 * 8].fill(200);
+    assert!(!still.resembles(&Backdrop::new(pixels, 80, 40, false).unwrap()));
+}

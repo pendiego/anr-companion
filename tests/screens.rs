@@ -1,0 +1,394 @@
+//! Renders every screen to `target/screens/*.png` for review. No window system needed.
+
+use std::{
+    collections::VecDeque,
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use anr_companion::{
+    config::{GameConfig, HudStyle, Language},
+    game::{Game, InstallKind},
+    glass::Backdrop,
+    install::Release,
+    state::AppState,
+    telemetry::Metrics,
+    theme,
+    ui::{Menu, Page, hud},
+    updater::{Latest, Updating},
+};
+use gpui::{
+    AnyView, AnyWindowHandle, AppContext as _, Context, Entity, HeadlessAppContext, InputEvent as _, IntoElement,
+    ParentElement, Render, RenderImage, Styled, Window, div, img, point, px, rgb, size,
+};
+use gpui_component::Root;
+
+fn out(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/screens");
+    fs::create_dir_all(&dir).unwrap();
+    dir.join(format!("{name}.png"))
+}
+
+/// A bright "game frame" with hard edges, the worst case for glass.
+fn scene(width: usize, height: usize) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity(width * height * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let t = x as f32 / width as f32;
+            let mut color = [242. - 199. * t, 217. - 143. * t, 176. - 56. * t];
+            if (x / 90 + y / 90) % 3 == 0 {
+                color = color.map(|c| c + (255. - c) * 0.55);
+            }
+            if (x + 2 * y) % 260 < 26 {
+                color = [235., 70., 60.];
+            }
+            pixels.extend([color[2] as u8, color[1] as u8, color[0] as u8, 255]);
+        }
+    }
+    pixels
+}
+
+/// The headless renderer is opaque, so what is behind the window is painted inside it.
+struct Over {
+    view: AnyView,
+    behind: Behind,
+}
+
+enum Behind {
+    Flat(u32),
+    Scene(Arc<RenderImage>),
+}
+
+impl Render for Over {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let backdrop = div().size_full().relative();
+        let backdrop = match &self.behind {
+            Behind::Flat(color) => backdrop.bg(rgb(*color)),
+            Behind::Scene(image) => backdrop.child(img(image.clone()).absolute().inset_0().size_full()),
+        };
+        backdrop.child(div().absolute().inset_0().child(self.view.clone()))
+    }
+}
+
+fn frame(width: usize, height: usize) -> Arc<Backdrop> {
+    Arc::new(Backdrop::new(scene(width, height), width, height, false).unwrap())
+}
+
+fn scene_image(width: usize, height: usize) -> Arc<RenderImage> {
+    let buffer = image::RgbaImage::from_raw(width as u32, height as u32, scene(width, height)).unwrap();
+    Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]))
+}
+
+/// A game folder with an install, using the real `.ini` fixtures.
+fn fake_game(root: &Path, name: &str, install: &str) -> Game {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let dir = root.join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("game.exe"), b"x").unwrap();
+    let copy = |to: &str, from: &str| {
+        let to = dir.join(to);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::copy(fixtures.join(from), to).unwrap();
+    };
+    match install {
+        "standalone" => copy("anr/anr.ini", "anr.ini"),
+        "opti" => {
+            copy("OptiScaler.ini", "OptiScaler.ini");
+            copy("OptiScaler/custom/Apex Neural Rendering/dlss/anr_sr.ini", "anr_sr.ini");
+            copy("OptiScaler/custom/Apex Neural Rendering/dlssg/nr_fg.ini", "nr_fg.ini");
+            fs::write(dir.join("OptiScaler/anr_optiscaler_install.json"), "{}").unwrap();
+        }
+        _ => fs::write(dir.join("nvngx_dlss.dll"), b"x").unwrap(),
+    }
+    Game::inspect(Some(format!("test:{name}")), name.into(), dir, None, true).unwrap()
+}
+
+fn release(tag: &str) -> Latest {
+    Latest::Ready(Arc::new(Release { tag: tag.into(), assets: Vec::new() }))
+}
+
+fn live_metrics() -> Metrics {
+    let mut m = anr_companion::ui::overlay_sample();
+    m.history = (0..90).map(|i| 16.6 + ((i * 13) % 17) as f32 * 0.2 - 1.6).collect::<VecDeque<_>>();
+    m
+}
+
+struct Harness {
+    cx: HeadlessAppContext,
+    root: PathBuf,
+}
+
+impl Harness {
+    fn new(name: &str) -> Harness {
+        let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new(theme::FONT));
+        let mut cx = HeadlessAppContext::with_platform(text, Arc::new(gpui_kit_assets::AllAssets), || {
+            gpui_platform::current_headless_renderer()
+        });
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let root = std::env::temp_dir().join(format!("anr-screens-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        Harness { cx, root }
+    }
+
+    fn state(&mut self, language: Language) -> Entity<AppState> {
+        let games = self.root.join(format!("games-{language:?}"));
+        let list = vec![
+            fake_game(&games, "Alan Wake 2", "standalone"),
+            fake_game(&games, "Cyberpunk 2077", "standalone"),
+            fake_game(&games, "Hogwarts Legacy", "opti"),
+            fake_game(&games, "The Witcher 3: Wild Hunt Complete Edition", "dlss"),
+        ];
+        let config = games.join("config.toml");
+        self.cx.update(|cx| {
+            cx.new(|_| {
+                let mut state = AppState::new(config);
+                state.config.language = language;
+                rust_i18n::set_locale(language.locale());
+                gpui_component::set_locale(language.locale());
+                for game in list.iter().filter(|g| g.kind != InstallKind::None) {
+                    let known = GameConfig { version: Some("v0.2.0".into()), ..Default::default() };
+                    state.config.games.insert(game.id.clone(), known);
+                }
+                state.latest = release("v0.2.0");
+                state.set_games(list);
+                state
+            })
+        })
+    }
+
+    /// Opens a menu, applies `setup`, and saves what it looks like.
+    fn menu(
+        &mut self,
+        name: &str,
+        state: &Entity<AppState>,
+        (width, height): (f32, f32),
+        over_game: bool,
+        setup: impl FnOnce(&mut Menu, &mut Window, &mut Context<Menu>),
+    ) {
+        let mut menu = None;
+        let window = self
+            .cx
+            .open_window(size(px(width), px(height)), |window, cx| {
+                let view = cx.new(|cx| Menu::new(state.clone(), over_game, window, cx));
+                menu = Some(view.clone());
+                let behind = Behind::Scene(scene_image(width as usize, height as usize));
+                let over = cx.new(|_| Over { view: view.into(), behind });
+                cx.new(|cx| Root::new(over, window, cx))
+            })
+            .unwrap();
+        let menu = menu.unwrap();
+        self.cx.run_until_parked();
+        self.cx
+            .update_window(window.into(), |_, window, cx| {
+                menu.update(cx, |menu, cx| {
+                    if over_game {
+                        menu.set_backdrop(frame(width as usize, height as usize), cx);
+                    }
+                    setup(menu, window, cx)
+                })
+            })
+            .unwrap();
+        self.cx.run_until_parked();
+        self.shot(name, window.into());
+        self.cx.update_window(window.into(), |_, window, _| window.remove_window()).unwrap();
+        self.cx.run_until_parked();
+    }
+
+    fn shot(&mut self, name: &str, window: AnyWindowHandle) {
+        // `SCREENS=over-game,overlay` renders only the names that contain one of these.
+        if std::env::var("SCREENS").is_ok_and(|only| !only.split(',').any(|part| name.contains(part))) {
+            return;
+        }
+        // Two frames: the first lays out, lazy entities (sliders, dialogs) show in the second.
+        for _ in 0..2 {
+            self.cx.update_window(window, |_, window, cx| { window.draw(cx).clear(cx); }).unwrap();
+            self.cx.run_until_parked();
+        }
+        let image = self.cx.capture_screenshot(window).unwrap();
+        image.save(out(name)).unwrap();
+    }
+
+    fn hud(&mut self, name: &str, metrics: &Metrics, cfg: anr_companion::config::Hud, behind: u32) {
+        struct Preview(Metrics, anr_companion::config::Hud);
+        impl Render for Preview {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().p(px(hud::MARGIN)).child(hud::hud(&self.0, &self.1, Instant::now()))
+            }
+        }
+        let size = hud::window_size(metrics, &cfg, Instant::now());
+        let metrics = metrics.clone();
+        let window = self
+            .cx
+            .open_window(size, |_, cx| {
+                let view = cx.new(|_| Preview(metrics, cfg));
+                cx.new(|_| Over { view: view.into(), behind: Behind::Flat(behind) })
+            })
+            .unwrap();
+        self.cx.run_until_parked();
+        self.shot(name, window.into());
+        self.cx.update_window(window.into(), |_, window, _| window.remove_window()).unwrap();
+    }
+}
+
+#[test]
+fn screens() {
+    let mut h = Harness::new("screens");
+    for language in [Language::PtBr, Language::En] {
+        let lang = language.locale();
+        let state = h.state(language);
+        for (w, ht) in [(1120., 720.), (880., 600.)] {
+            for (page, name) in [
+                (Page::Games, "games"),
+                (Page::Overlay, "overlay"),
+                (Page::Shortcuts, "shortcuts"),
+                (Page::Preferences, "preferences"),
+            ] {
+                h.menu(&format!("{lang}-{w}-{name}"), &state, (w, ht), false, |menu, _, cx| menu.go(page, cx));
+            }
+        }
+        h.menu(&format!("{lang}-game-without-anr"), &state, (1120., 720.), false, |menu, _, cx| {
+            menu.select("test:The Witcher 3: Wild Hunt Complete Edition".into(), cx)
+        });
+        h.menu(&format!("{lang}-install-dialog"), &state, (880., 600.), false, |menu, window, cx| {
+            menu.select("test:The Witcher 3: Wild Hunt Complete Edition".into(), cx);
+            menu.open_install("test:The Witcher 3: Wild Hunt Complete Edition".into(), window, cx);
+        });
+        h.menu(&format!("{lang}-optiscaler"), &state, (1120., 720.), false, |menu, _, cx| {
+            menu.select("test:Hogwarts Legacy".into(), cx);
+            menu.expand_all(cx);
+        });
+
+        state_running(&mut h, &state);
+        h.menu(&format!("{lang}-running-over-game"), &state, (1600., 900.), true, |_, _, _| {});
+        h.menu(&format!("{lang}-running-small"), &state, (880., 600.), false, |_, _, _| {});
+        h.cx.update(|cx| {
+            state.update(cx, |state, cx| {
+                state.restart_needed.insert("test:Cyberpunk 2077".into());
+                cx.notify();
+            })
+        });
+        h.menu(&format!("{lang}-restart-banner"), &state, (1120., 720.), false, |_, _, _| {});
+
+        h.cx.update(|cx| state.update(cx, |state, _| {
+            state.restart_needed.clear();
+            state.latest = release("v0.3.0");
+        }));
+        h.menu(&format!("{lang}-update-after-game"), &state, (1120., 720.), false, |_, _, _| {});
+        h.menu(&format!("{lang}-update-available"), &state, (880., 600.), false, |menu, _, cx| {
+            menu.select("test:Hogwarts Legacy".into(), cx)
+        });
+        h.cx.update(|cx| state.update(cx, |state, _| {
+            let progress = Arc::new(420.into());
+            state.updating = Some(Updating { game: "test:Alan Wake 2".into(), progress });
+        }));
+        h.menu(&format!("{lang}-update-downloading"), &state, (880., 600.), false, |menu, _, cx| {
+            menu.select("test:Alan Wake 2".into(), cx)
+        });
+
+        let data = live_metrics();
+        let mut recording = data.clone();
+        recording.recording_since = Some(Instant::now());
+        let mut warning = data.clone();
+        warning.warning = Some("no program".into());
+        let cases =
+            [("data", data), ("nodata", Metrics::default()), ("recording", recording), ("warning", warning)];
+        for (style, style_name) in [(HudStyle::Pill, "pill"), (HudStyle::Card, "card")] {
+            for (case, metrics) in &cases {
+                for (color, on) in [(0xffffff, "white"), (0x000000, "black")] {
+                    let cfg = anr_companion::config::Hud { style, ..Default::default() };
+                    h.hud(&format!("{lang}-hud-{style_name}-{case}-{on}"), metrics, cfg, color);
+                }
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&h.root);
+}
+
+fn state_running(h: &mut Harness, state: &Entity<AppState>) {
+    let metrics = live_metrics();
+    h.cx.update(|cx| {
+        state.update(cx, |state, cx| {
+            state.running.insert("test:Cyberpunk 2077".into());
+            state.current = Some(("test:Cyberpunk 2077".into(), 1));
+            state.metrics = metrics;
+            cx.notify();
+        })
+    });
+}
+
+/// Frames of the glass moving: opening, the drop between tabs, a switch, closing.
+#[test]
+fn motion() {
+    let mut h = Harness::new("motion");
+    h.cx.update(|cx| cx.set_reduce_motion(false));
+    let state = h.state(Language::PtBr);
+    state_running(&mut h, &state);
+    let (width, height) = (1280., 800.);
+    let mut menu = None;
+    let window = h
+        .cx
+        .open_window(size(px(width), px(height)), |window, cx| {
+            let view = cx.new(|cx| Menu::new(state.clone(), true, window, cx));
+            menu = Some(view.clone());
+            let behind = Behind::Scene(scene_image(width as usize, height as usize));
+            let over = cx.new(|_| Over { view: view.into(), behind });
+            cx.new(|cx| Root::new(over, window, cx))
+        })
+        .unwrap();
+    let (window, menu) = (AnyWindowHandle::from(window), menu.unwrap());
+    h.cx.update_window(window, |_, _, cx| {
+        menu.update(cx, |menu, cx| menu.set_backdrop(frame(width as usize, height as usize), cx))
+    })
+    .unwrap();
+    let film = |h: &mut Harness, name: &str, frames: usize, step: u64, keep: &[usize]| {
+        for i in 0..frames {
+            h.cx.advance_clock(Duration::from_millis(step));
+            h.cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            if keep.contains(&i) {
+                h.cx.capture_screenshot(window).unwrap().save(out(&format!("motion-{name}-{i:02}"))).unwrap();
+            }
+        }
+    };
+    film(&mut h, "open", 60, 16, &[2, 5, 9, 14, 59]);
+    let click = |h: &mut Harness, x: f32, y: f32| {
+        let at = point(px(x), px(y));
+        h.cx.update_window(window, |_, window, cx| {
+            window.dispatch_event(gpui::MouseMoveEvent { position: at, ..Default::default() }.to_platform_input(), cx);
+            let (button, click_count) = (gpui::MouseButton::Left, 1);
+            let down = gpui::MouseDownEvent { position: at, button, click_count, ..Default::default() };
+            window.dispatch_event(down.to_platform_input(), cx);
+            let up = gpui::MouseUpEvent { position: at, button, click_count, ..Default::default() };
+            window.dispatch_event(up.to_platform_input(), cx);
+        })
+        .unwrap();
+    };
+    // The third rail item: the drop flows down two places.
+    click(&mut h, 66., 430.);
+    film(&mut h, "tab", 60, 16, &[2, 5, 9, 14, 59]);
+    menu.read_with(&h.cx, |menu, _| assert_eq!(menu.page, Page::Shortcuts));
+    click(&mut h, 66., 320.);
+    film(&mut h, "back", 60, 16, &[]);
+    // Super Resolution: the knob turns into a lens on its way.
+    click(&mut h, 1175., 501.);
+    film(&mut h, "switch", 60, 16, &[1, 4, 7, 10, 59]);
+    let ini = h.root.join("games-PtBr/Cyberpunk 2077/anr/anr.ini");
+    assert!(fs::read_to_string(ini).unwrap().contains("\nsr = 0\n"));
+    // Closing deflates the glass, then the window goes.
+    h.cx.update(|cx| state.update(cx, |state, cx| {
+        state.dismiss_menu = true;
+        cx.notify();
+    }));
+    h.cx.run_until_parked();
+    film(&mut h, "close", 6, 16, &[1, 4]);
+    h.cx.advance_clock(Duration::from_millis(200));
+    h.cx.run_until_parked();
+    assert!(h.cx.update_window(window, |_, _, _| ()).is_err(), "the window is still open");
+    let _ = fs::remove_dir_all(&h.root);
+}

@@ -1,0 +1,211 @@
+//! The app's own settings. Game options are never copied here: the `.ini` files own them.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::hotkeys::Shortcuts;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Language {
+    #[default]
+    #[serde(rename = "system")]
+    System,
+    #[serde(rename = "pt-BR")]
+    PtBr,
+    #[serde(rename = "en")]
+    En,
+}
+
+impl Language {
+    pub fn locale(self) -> &'static str {
+        match self {
+            Self::PtBr => "pt-BR",
+            Self::En => "en",
+            Self::System if sys_locale::get_locale().is_some_and(|l| l.starts_with("pt")) => "pt-BR",
+            Self::System => "en",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudStyle {
+    #[default]
+    Pill,
+    Card,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Position {
+    TopLeft,
+    TopCenter,
+    #[default]
+    TopRight,
+    MiddleLeft,
+    MiddleRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+impl Position {
+    /// The 3×3 grid, row by row, without its centre.
+    pub const GRID: [Option<Position>; 9] = [
+        Some(Self::TopLeft),
+        Some(Self::TopCenter),
+        Some(Self::TopRight),
+        Some(Self::MiddleLeft),
+        None,
+        Some(Self::MiddleRight),
+        Some(Self::BottomLeft),
+        Some(Self::BottomCenter),
+        Some(Self::BottomRight),
+    ];
+
+    /// Placement along each axis: 0 start, 1 middle, 2 end.
+    pub fn anchor(self) -> (u8, u8) {
+        let i = Self::GRID.iter().position(|p| *p == Some(self)).unwrap_or(2) as u8;
+        (i % 3, i / 3)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Accent {
+    #[default]
+    White,
+    Yellow,
+    Orange,
+    Purple,
+    Blue,
+    Green,
+}
+
+impl Accent {
+    pub const ALL: [Accent; 6] = [Self::White, Self::Yellow, Self::Orange, Self::Purple, Self::Blue, Self::Green];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hud {
+    pub style: HudStyle,
+    pub position: Position,
+    /// Percent.
+    pub scale: u32,
+    /// Percent.
+    pub opacity: u32,
+    pub accent: Accent,
+    pub fps: bool,
+    pub multiplier: bool,
+    pub cost: bool,
+    pub resolution: bool,
+    pub chart: bool,
+}
+
+impl Default for Hud {
+    fn default() -> Self {
+        Hud {
+            style: HudStyle::Pill,
+            position: Position::TopRight,
+            scale: 100,
+            opacity: 72,
+            accent: Accent::White,
+            fps: true,
+            multiplier: true,
+            cost: true,
+            resolution: true,
+            chart: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ManualGame {
+    pub name: String,
+    pub root: PathBuf,
+    /// Set when the user changed the detected `.exe` folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exe_dir: Option<PathBuf>,
+}
+
+/// `.ini` file name → key → value as it was before the app took the overlay over.
+pub type Saved = BTreeMap<String, BTreeMap<String, String>>;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameConfig {
+    pub hud_enabled: bool,
+    /// ANR release this app installed here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Saved::is_empty")]
+    pub saved: Saved,
+}
+
+impl Default for GameConfig {
+    fn default() -> Self {
+        GameConfig { hud_enabled: true, version: None, saved: Saved::new() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub language: Language,
+    pub start_with_windows: bool,
+    /// Update ANR in the games by itself.
+    pub auto_update: bool,
+    pub tray_notice_shown: bool,
+    pub shortcuts: Shortcuts,
+    pub hud: Hud,
+    pub manual_games: Vec<ManualGame>,
+    pub games: BTreeMap<String, GameConfig>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            language: Language::default(),
+            start_with_windows: false,
+            auto_update: true,
+            tray_notice_shown: false,
+            shortcuts: Shortcuts::default(),
+            hud: Hud::default(),
+            manual_games: Vec::new(),
+            games: BTreeMap::new(),
+        }
+    }
+}
+
+impl Config {
+    pub fn default_path() -> PathBuf {
+        dirs::config_dir().unwrap_or_default().join("ANR Companion/config.toml")
+    }
+
+    /// The flag is true when the file was invalid and set aside as `config.invalid.toml`.
+    pub fn load(path: &Path) -> (Config, bool) {
+        let Ok(text) = fs::read_to_string(path) else { return (Config::default(), false) };
+        match toml::from_str(&text) {
+            Ok(config) => (config, false),
+            Err(error) => {
+                log::warn!("{}: {error}", path.display());
+                let _ = fs::rename(path, path.with_file_name("config.invalid.toml"));
+                (Config::default(), true)
+            }
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
+        crate::ini::write_atomic(path, text.as_bytes())
+    }
+}
