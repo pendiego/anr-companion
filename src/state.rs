@@ -13,6 +13,7 @@ use crate::{
     compat::{self, Compat},
     config::{Config, ManualGame},
     game::{self, Field, Game, InstallKind},
+    gpu::{self, Card, Reading},
     hotkeys::{self, Action},
     install::{Package, Plan},
     selfupdate::SelfUpdate,
@@ -47,6 +48,9 @@ pub struct AppState {
     /// The same for ANR's library.
     loaded: Option<Loaded>,
     monitor: Option<Monitor>,
+    pub card: Option<Card>,
+    /// What the card's driver said last.
+    pub driver: Reading,
     /// Games whose settings changed while they were running.
     pub restart_needed: HashSet<String>,
     /// The shortcuts page is waiting for a key: global hotkeys must let it through.
@@ -56,6 +60,7 @@ pub struct AppState {
     pub hotkey_failed: HashSet<Action>,
     pub latest: Latest,
     pub app_update: SelfUpdate,
+    pub release_notes: Option<gpui::SharedString>,
     /// The user asked to start the new app.
     pub restart: bool,
     pub updating: Option<Updating>,
@@ -96,12 +101,15 @@ impl AppState {
             api_now: None,
             loaded: None,
             monitor: None,
+            card: None,
+            driver: Reading::default(),
             restart_needed: HashSet::new(),
             capturing: false,
             dismiss_menu: false,
             hotkey_failed: HashSet::new(),
             latest: Latest::Unknown,
             app_update: SelfUpdate::default(),
+            release_notes: None,
             restart: false,
             updating: None,
             update_failed: HashSet::new(),
@@ -478,6 +486,13 @@ impl AppState {
     pub fn silence(&self) -> &'static str {
         let Some((id, _)) = &self.current else { return "warning.not_loaded" };
         match self.loaded {
+            // OptiScaler makes any card pass for an NVIDIA one, but some games still do not offer DLSS.
+            Some(Loaded::Yes)
+                if self.card.as_ref().is_some_and(|card| card.vendor != gpu::NVIDIA)
+                    && self.game(id).is_some_and(|g| g.kind.is_optiscaler()) =>
+            {
+                "warning.dlss_hidden"
+            }
             Some(Loaded::Yes) => "warning.dlss_off",
             Some(Loaded::No) if self.repair(id).is_some() => "warning.refused",
             Some(Loaded::No) => "warning.no_way",
@@ -515,9 +530,17 @@ impl AppState {
         if metrics.silent {
             metrics.warning = Some(t!(self.silence()).into_owned());
         }
+        metrics.load = self.driver.load;
         let changed = metrics != self.metrics || metrics.recording_since.is_some();
         self.metrics = metrics;
         changed
+    }
+
+    /// True when there is something to say about the driver's settings. The sensors go with the metrics.
+    pub fn set_driver(&mut self, reading: Reading) -> bool {
+        let news = reading.clashes != self.driver.clashes;
+        self.driver = reading;
+        news
     }
 
     pub fn hud_visible(&self) -> bool {

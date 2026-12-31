@@ -199,8 +199,8 @@ fn owned(layout: &Layout, path: &std::path::Path) -> Vec<(&'static str, &'static
     // (key, ours, DLL default). The key is cleared too: F11 would bring the old HUD back.
     let mut keys = vec![("overlay", "0", "1"), ("overlay_key", "", "F11")];
     if layout.sr.as_deref() == Some(path) {
-        // Each summary counts the game's frames: this is how often the overlay gets a new FPS.
-        keys.extend([("profile", "1", "1"), ("summary_seconds", "0.5", "10")]);
+        // Each summary counts the game's frames: this is how often the chart gets a new point.
+        keys.extend([("profile", "1", "1"), ("summary_seconds", "0.1", "10")]);
     }
     keys
 }

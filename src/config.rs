@@ -106,6 +106,8 @@ pub struct Hud {
     pub cost: bool,
     pub resolution: bool,
     pub chart: bool,
+    /// Load, temperature and power of the card.
+    pub gpu: bool,
 }
 
 impl Default for Hud {
@@ -121,6 +123,7 @@ impl Default for Hud {
             cost: true,
             resolution: true,
             chart: true,
+            gpu: true,
         }
     }
 }
@@ -187,6 +190,9 @@ pub struct Config {
     /// The tour was seen. A settings file from before there was one belongs to somebody who knows the app.
     #[serde(default = "seen")]
     pub onboarded: bool,
+    // Older settings have no marker. A fresh install starts with the tour instead.
+    #[serde(default)]
+    pub seen_version: String,
     pub shortcuts: Shortcuts,
     pub hud: Hud,
     pub manual_games: Vec<ManualGame>,
@@ -202,6 +208,7 @@ impl Default for Config {
             auto_update_app: true,
             tray_notice_shown: false,
             onboarded: false,
+            seen_version: crate::selfupdate::VERSION.into(),
             shortcuts: Shortcuts::default(),
             hud: Hud::default(),
             manual_games: Vec::new(),

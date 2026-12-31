@@ -19,7 +19,7 @@ use gpui::{
     Render, StatefulInteractiveElement as _, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    Icon, TitleBar, WindowExt as _,
+    Icon, TitleBar, VirtualListScrollHandle, WindowExt as _,
     input::{InputEvent, InputState},
     notification::Notification,
     slider::SliderState,
@@ -63,6 +63,8 @@ pub struct Menu {
     pub page: Page,
     pub selected: Option<String>,
     search: Entity<InputState>,
+    list_scroll: VirtualListScrollHandle,
+    list_focus: FocusHandle,
     show_others: bool,
     open_advanced: bool,
     open_opti: bool,
@@ -87,6 +89,7 @@ pub struct Menu {
     closing: bool,
     /// The tour, in place of the pages.
     onboarding: Option<Onboarding>,
+    announced: Option<(String, bool)>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -120,6 +123,8 @@ impl Menu {
             page: Page::Games,
             selected: None,
             search,
+            list_scroll: VirtualListScrollHandle::new(),
+            list_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             show_others: false,
             open_advanced: false,
             open_opti: false,
@@ -136,6 +141,7 @@ impl Menu {
             ready: !over_game && onboarding.is_none(),
             closing: false,
             onboarding,
+            announced: None,
             focus,
             _subscriptions: subscriptions,
         };
@@ -386,6 +392,9 @@ impl Render for Menu {
             let (tour, view) = self.onboarding_view(tour, window, cx);
             self.onboarding = Some(tour);
             return root.child(material::window_glass(&self.scene)).child(desktop().child(view));
+        }
+        if !self.over_game && !self.closing && !window.has_active_dialog(cx) {
+            self.show_release_notice(window, cx);
         }
         let page = match self.page {
             Page::Games => self.games_page(cx).into_any_element(),

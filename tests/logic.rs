@@ -11,6 +11,7 @@ use anr_companion::{
     config::{Config, Saved},
     game::{self, Game, InstallKind, Layout, fields},
     glass::{Backdrop, Lens, Look, Pane},
+    gpu::{self, Card, Load, Reading},
     hotkeys::{self, Action, Shortcuts},
     ini::IniFile,
     install::{self, Package, Plan},
@@ -160,10 +161,12 @@ fn telemetry_measures_fps_from_frame_counts() {
     m.parse_line("[00:00:00.900] [info] multi-frame count 2 (3X) from evaluate 1", now);
     m.parse_line(PACING, now);
     let v = m.view(now);
-    assert_eq!((fps(&m, now), v.fps_shown.map(f32::round), v.low_1), (Some(90.), Some(270.), Some(40.)));
-    // Nothing is calculated once frame generation stops.
+    assert_eq!((fps(&m, now), v.low_1), (Some(90.), Some(40.)));
+    // What the player sees comes first, while frame generation runs.
+    let main = |v: Metrics| v.fps().map(|(fps, name)| (fps.round(), name));
+    assert_eq!(main(v), Some((270., "metric.fps_fg")));
     m.parse_line("[00:00:01.000] [info] frame generation feature released", now);
-    assert_eq!((fps(&m, now), m.view(now).fps_shown), (Some(90.), None));
+    assert_eq!(main(m.view(now)), Some((90., "metric.fps_real")));
     // A pause is not a slow frame, and the last number does not outlive it.
     let later = now + Duration::from_secs(20);
     assert_eq!(fps(&m, later), None);
@@ -171,6 +174,56 @@ fn telemetry_measures_fps_from_frame_counts() {
     assert_eq!(fps(&m, later), None);
     m.parse_line(&count("00:00:21.300", "SR feature 2", 66), later);
     assert_eq!(fps(&m, later), Some(30.));
+    // Without frame generation the 1% low runs out, the lowest FPS does not.
+    let off = m.view(now + Duration::from_secs(26));
+    assert_eq!((off.low_1, off.lowest().map(f32::round)), (None, Some(30.)));
+}
+
+#[test]
+fn telemetry_charts_every_count_but_changes_the_number_twice_a_second() {
+    let mut now = Instant::now();
+    let mut m = Metrics::default();
+    let (mut tenths, mut frames) = (0, 1000);
+    let mut play = |m: &mut Metrics, drawn: u32| {
+        (tenths, frames, now) = (tenths + 1, frames + drawn, now + Duration::from_millis(100));
+        let time = format!("00:00:{:02}.{}00", tenths / 10, tenths % 10);
+        m.parse_line(&format!("[{time}] SR feature 1: {frames} evaluates, 0 failed, 1 resets; ours 1.2 ms GPU"), now);
+        m.view(now)
+    };
+    for _ in 0..6 {
+        play(&mut m, 10);
+    }
+    // From 100 FPS to 20: in the chart at once, in the number once it was up for half a second.
+    let seen: Vec<_> = (0..5).map(|_| play(&mut m, 2)).collect();
+    assert_eq!(seen[0].history.back().map(|ms| ms.round()), Some(50.));
+    let numbers: Vec<_> = seen.iter().map(|v| v.fps_real.unwrap().round()).collect();
+    assert_eq!(numbers, [100., 100., 100., 100., 20.]);
+}
+
+#[test]
+fn telemetry_follows_a_resolution_change() {
+    let now = Instant::now();
+    let mut m = Metrics::default();
+    let mut after = |line: &str| {
+        m.parse_line(line, now);
+        let v = m.view(now);
+        v.render.zip(v.output).map(|(render, output)| (render.1, output.1))
+    };
+    let summary = |feature: u32, sizes: &str| {
+        format!("SR feature {feature}: 60 evaluates, 0 failed, 1 resets; ours 1.200 ms GPU (median of 60), render subrect {sizes}")
+    };
+    // The size of a feature whose creation was not seen is unknown.
+    assert_eq!(after(&summary(1, "1024x576 to 1024x576")), None);
+    assert_eq!(after("SR feature 1: 1024x576 to 2048x1152, flags 0x2b, quality 0, ours"), Some((576, 1152)));
+    // Another quality in the same feature: a line of its own, and later only the summaries.
+    assert_eq!(after("SR feature 1: evaluate 900: render subrect 1366x768 (was 1024x576)"), Some((768, 1152)));
+    assert_eq!(after(&summary(1, "1024x576 to 1180x664")), Some((664, 1152)));
+    // Another output is a new feature. The old one's last summary comes with its release.
+    assert_eq!(after("SR feature 2: 1280x720 to 2560x1440, flags 0x2b, quality 1, ours"), Some((720, 1440)));
+    after(&summary(1, "1180x664 to 1180x664"));
+    assert_eq!(after("SR feature 1 released after 960 evaluates"), Some((720, 1440)));
+    // Upscaling off.
+    assert_eq!(after("SR feature 2 released after 60 evaluates"), None);
 }
 
 #[test]
@@ -178,6 +231,8 @@ fn telemetry_tail_handles_cut_lines_and_new_logs() {
     let t = Temp::new("tail");
     let log = t.file("anr/a.log", b"");
     let mut monitor = Monitor::new(&[t.0.join("anr")]);
+    // It looks for another log twice a second.
+    let later = Instant::now() + Duration::from_secs(1);
     let (head, rest) = PACING.split_at(40);
     let mut file = fs::OpenOptions::new().append(true).open(&log).unwrap();
     write!(file, "{head}").unwrap();
@@ -188,7 +243,7 @@ fn telemetry_tail_handles_cut_lines_and_new_logs() {
     std::thread::sleep(Duration::from_millis(20));
     t.file("anr/b.log", PACING.replace("median 16.00", "median 32.00").as_bytes());
     fs::OpenOptions::new().append(true).open(t.0.join("anr/b.log")).unwrap().write_all(b"\n").unwrap();
-    assert_eq!(monitor.poll(Instant::now()).fps_real, Some(31.25));
+    assert_eq!(monitor.poll(later).fps_real, Some(31.25));
 }
 
 #[test]
@@ -199,6 +254,7 @@ fn telemetry_warns_when_the_game_never_loads_anr() {
     fs::File::options().write(true).open(&log).unwrap().set_modified(ago(3600)).unwrap();
     let monitor = |started| Monitor::new(&[t.0.join("anr")]).game_started(started);
     let warning = |m: &mut Monitor| m.poll(Instant::now()).warning;
+    let warning_later = |m: &mut Monitor| m.poll(Instant::now() + Duration::from_secs(1)).warning;
 
     // Still loading, or the start time is unknown.
     assert_eq!(warning(&mut monitor(Some(ago(5)))), None);
@@ -207,7 +263,7 @@ fn telemetry_warns_when_the_game_never_loads_anr() {
     let mut silent = monitor(Some(ago(120)));
     assert!(warning(&mut silent).is_some());
     fs::write(&log, b"loaded\n").unwrap();
-    assert_eq!(warning(&mut silent), None);
+    assert_eq!(warning_later(&mut silent), None);
 }
 
 #[test]
@@ -703,6 +759,102 @@ fn game_fields_write_the_right_files() {
 }
 
 #[test]
+fn options_follow_the_graphics_card() {
+    let field = |id: &str| fields(InstallKind::OptiScaler).find(|f| f.id == id).unwrap();
+    for (id, only) in [
+        ("sr", None),
+        // It falls back to NVIDIA's DLSS.
+        ("fallback", Some(gpu::NVIDIA)),
+        ("own_dlss", Some(gpu::NVIDIA)),
+        ("depth_copy", Some(gpu::AMD)),
+        ("unreal_dx12", Some(gpu::INTEL)),
+    ] {
+        for vendor in [gpu::NVIDIA, gpu::AMD, gpu::INTEL] {
+            assert_eq!(field(id).suits(Some(vendor)), only.is_none_or(|o| o == vendor), "{id} {vendor:#x}");
+        }
+    }
+    for (id, choice, only) in [
+        ("dx12", game::APEX.0, None),
+        ("dx12", "dlss", Some(gpu::NVIDIA)),
+        ("dx12", "xess", None),
+        ("dx11", "xess", Some(gpu::INTEL)),
+        ("dx11", "xess_12", None),
+        ("path", "portable-xmx", Some(gpu::INTEL)),
+        ("fg_output", "flipmeter", Some(gpu::AMD)),
+    ] {
+        for vendor in [gpu::NVIDIA, gpu::AMD, gpu::INTEL] {
+            assert_eq!(field(id).offers(choice, Some(vendor)), only.is_none_or(|o| o == vendor), "{id} {choice} {vendor:#x}");
+        }
+        assert!(field(id).offers(choice, None));
+    }
+
+    // One switch, every version of FSR.
+    let t = Temp::new("radeon");
+    let ini = t.fixture("OptiScaler.ini", "OptiScaler.ini");
+    let layout = Layout { opti: Some(ini.clone()), ..Layout::default() };
+    let before = fs::read_to_string(&ini).unwrap();
+    assert_eq!(field("fsr_input").read(&layout).as_deref(), Some("false"));
+    field("fsr_input").write(&layout, "true").unwrap();
+    for id in ["depth_copy", "own_dlss", "unreal_dx12"] {
+        field(id).write(&layout, "true").unwrap();
+    }
+    let after = fs::read_to_string(&ini).unwrap();
+    assert_eq!(
+        changed_lines(&before, &after),
+        [
+            "EnableFsr2Inputs=true",
+            "EnableFsr3Inputs=true",
+            "EnableFfxInputs=true",
+            "MakeDepthCopy=true",
+            "UEIntelAtomics=true",
+            "DisableOTA=true",
+        ]
+    );
+}
+
+#[test]
+fn old_cards_are_told_apart() {
+    let card = |vendor, device, name: &str| Card { vendor, device, name: name.into(), driver: String::new() };
+    let field = |id: &str| fields(InstallKind::OptiScaler).find(|f| f.id == id).unwrap();
+    for (card, old, rtx_20) in [
+        (card(gpu::NVIDIA, 0x1C8D, "NVIDIA GeForce GTX 1050"), true, false),
+        (card(gpu::NVIDIA, 0x1E04, "NVIDIA GeForce RTX 2080 Ti"), false, true),
+        (card(gpu::NVIDIA, 0x1F08, "NVIDIA GeForce RTX 2060"), false, true),
+        (card(gpu::NVIDIA, 0x1F82, "NVIDIA GeForce GTX 1650"), false, false),
+        (card(gpu::NVIDIA, 0x2184, "NVIDIA GeForce GTX 1660"), false, false),
+        (card(gpu::NVIDIA, 0x2D05, "NVIDIA GeForce RTX 5060"), false, false),
+        (card(gpu::INTEL, 0x591B, "Intel(R) HD Graphics 630"), true, false),
+        (card(gpu::INTEL, 0x4680, "Intel(R) UHD Graphics 770"), true, false),
+        (card(gpu::INTEL, 0x46A6, "Intel(R) Iris(R) Xe Graphics"), true, false),
+        (card(gpu::INTEL, 0xE20B, "Intel(R) Arc(TM) B580 Graphics"), false, false),
+        (card(gpu::INTEL, 0x64A0, "Intel(R) Arc(TM) 140V GPU (16GB)"), false, false),
+        (card(gpu::INTEL, 0x7D67, "Intel(R) Graphics"), false, false),
+        (card(gpu::AMD, 0x7550, "AMD Radeon RX 9070 XT"), false, false),
+    ] {
+        assert_eq!(card.least().is_some(), old, "{}", card.name);
+        assert_eq!(field("sr").help(Some(&card)).ends_with("help_rtx_20"), rtx_20, "{}", card.name);
+        assert_eq!(field("fps_limit").help(Some(&card)).ends_with("help_latency"), card.vendor != gpu::AMD);
+    }
+    assert_eq!(field("sr").help(None), "field.sr.help");
+}
+
+#[test]
+fn card_load_skips_missing_sensors() {
+    let load = Load { percent: Some(97), celsius: Some(64), watts: Some(231) };
+    assert_eq!(load.text().as_deref(), Some("97% · 64 °C · 231 W"));
+    assert_eq!(Load { celsius: None, ..load }.text().as_deref(), Some("97% · 231 W"));
+    assert_eq!(Load { percent: Some(5), ..Load::default() }.heat(), None);
+    assert_eq!(Load::default().text(), None);
+
+    // The sensors change all the time; only the driver's settings are worth drawing a page again.
+    let t = Temp::new("reading");
+    let mut state = AppState::new(t.0.join("config.toml"));
+    assert!(!state.set_driver(Reading { load, clashes: vec![] }));
+    assert!(state.set_driver(Reading { load, clashes: vec!["Smooth Motion"] }));
+    assert!(!state.set_driver(Reading { load: Load::default(), clashes: vec!["Smooth Motion"] }));
+}
+
+#[test]
 fn anr_1_installs_keep_their_names_and_are_never_updated() {
     let t = Temp::new("beta-fields");
     exe(&t, "game.exe", 10);
@@ -840,7 +992,7 @@ fn overlay_takeover_is_reversible() {
     hotkeys::take_overlay(&game.layout(), &mut saved).unwrap();
     hotkeys::take_overlay(&game.layout(), &mut saved).unwrap();
     let file = IniFile::load(&ini).unwrap();
-    for (key, value) in [("overlay", "0"), ("overlay_key", ""), ("profile", "1"), ("summary_seconds", "0.5")] {
+    for (key, value) in [("overlay", "0"), ("overlay_key", ""), ("profile", "1"), ("summary_seconds", "0.1")] {
         assert_eq!(file.get(None, key), Some(value), "{key}");
     }
     hotkeys::restore_overlay(&game.layout(), &mut saved).unwrap();

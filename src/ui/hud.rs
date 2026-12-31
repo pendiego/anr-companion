@@ -76,7 +76,7 @@ fn segments(m: &Metrics, cfg: &Hud, now: Instant) -> Vec<Segment> {
     } else if !m.has_data() {
         out.push(Segment::Waiting);
     } else {
-        if cfg.fps && let Some(value) = m.fps_real {
+        if cfg.fps && let Some((value, _)) = m.fps() {
             out.push(Segment::Text(format!("{value:.0} FPS"), 64.));
         }
         if cfg.multiplier && let Some(k) = m.multiplier {
@@ -121,11 +121,13 @@ fn rows(m: &Metrics, cfg: &Hud) -> Vec<(SharedString, String)> {
             row("metric.multiplier", format!("{k}X"));
         }
         if cfg.fps && m.fps_real.is_some() {
+            // The headline has the one with frame generation.
             if m.fps_shown.is_some() {
-                row("metric.fps_fg", number(m.fps_shown, 0));
+                row("metric.fps_real", number(m.fps_real, 0));
             }
-            if m.low_1.is_some() {
-                row("metric.low", number(m.low_1, 0));
+            match m.low_1 {
+                Some(low) => row("metric.low", number(Some(low), 0)),
+                None => row("metric.lowest", number(m.lowest(), 0)),
             }
         }
         if cfg.cost {
@@ -133,6 +135,9 @@ fn rows(m: &Metrics, cfg: &Hud) -> Vec<(SharedString, String)> {
         }
         if cfg.resolution && m.render.is_some() {
             row("metric.resolution", format!("{} → {}", height(m.render), height(m.output)));
+        }
+        if cfg.gpu && let Some(load) = m.load.text() {
+            row("GPU", load);
         }
     }
     out
@@ -249,8 +254,8 @@ pub fn hud(m: &Metrics, cfg: &Hud, now: Instant) -> Div {
             } else if !m.has_data() {
                 headline.child(t!("hud.waiting").into_owned())
             } else {
-                let (value, unit) = match m.fps_real {
-                    Some(value) => (format!("{value:.0}"), t!("metric.fps_real").into_owned()),
+                let (value, unit) = match m.fps() {
+                    Some((value, name)) => (format!("{value:.0}"), t!(name).into_owned()),
                     None => (number(m.anr_ms(), 1), "ms".into()),
                 };
                 headline

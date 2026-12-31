@@ -13,12 +13,22 @@ use std::{
 use regex::Regex;
 use rust_i18n::t;
 
+use crate::gpu::Load;
+
 /// Measurements older than this show as `—`, never as 0. ANR's slowest lines are 10 s apart.
 pub const STALE: Duration = Duration::from_secs(25);
-/// The same for an FPS measured every half second. A longer gap between two counts is a pause, not slow frames.
+/// The same for an FPS counted several times a second. A longer gap between two counts is a pause, not slow frames.
 const LIVE: Duration = Duration::from_secs(3);
-pub const HISTORY: usize = 120;
-const FIRST_READ: u64 = 4 << 20;
+/// Seconds an FPS stays on screen, a little less than five counts: nobody can read ten numbers a second.
+const READABLE: f64 = 0.45;
+/// 20 s of counts, about one per pixel of the overlay's chart.
+pub const HISTORY: usize = 200;
+/// Hours of play: what a game renders is only logged when it changes.
+const FIRST_READ: u64 = 20 << 20;
+/// The end of that, in bytes, where the counts are worth reading: more than `HISTORY` of them for two features.
+const RECENT: usize = 128 << 10;
+/// How often to look for a newer log. It takes far longer than reading what is new in a known one.
+const LOOK: Duration = Duration::from_millis(500);
 /// How long a game may take to load ANR and write its first log.
 const LOAD_GRACE: Duration = Duration::from_secs(60);
 
@@ -42,6 +52,8 @@ pub struct Metrics {
     pub silent: bool,
     /// The game uses a graphics API that ANR does not support.
     pub wrong_api: bool,
+    /// The only thing here that comes from the driver.
+    pub load: Load,
     pub history: VecDeque<f32>,
     pub updated: Option<Instant>,
     pacing_at: Option<Instant>,
@@ -52,15 +64,22 @@ pub struct Metrics {
     cost_at: [Option<Instant>; 2],
     /// Last sign of frame generation at work.
     fg_at: Option<Instant>,
-    /// Per feature: seconds since midnight and frames so far, from its last count.
-    counts: HashMap<u32, (f64, u64)>,
+    /// Per feature: seconds since midnight and frames so far, at its last count and when its FPS last changed here.
+    counts: HashMap<u32, [(f64, u64); 2]>,
+    /// Per feature: what it renders from and upscales to. The last one is at work.
+    sizes: Vec<(u32, (u32, u32), (u32, u32))>,
 }
 
 fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("static pattern")
 }
 
-static RESOLUTION: LazyLock<Regex> = LazyLock::new(|| regex(r"feature \d+: (\d+)x(\d+) to (\d+)x(\d+), flags"));
+static RESOLUTION: LazyLock<Regex> = LazyLock::new(|| regex(r"feature (\d+): (\d+)x(\d+) to (\d+)x(\d+), flags"));
+/// A game may change what it renders without a new feature. ANR logs the first 16 changes (`WxH`), and every summary
+/// has the smallest and largest since the last one (`WxH to WxH`).
+static SUBRECT: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"feature (\d+): .*render subrect (?:\d+x\d+ to )?(\d+)x(\d+)"));
+static RELEASED: LazyLock<Regex> = LazyLock::new(|| regex(r"feature (\d+) released after"));
 static COUNT: LazyLock<Regex> =
     LazyLock::new(|| regex(r"^\[(\d+):(\d+):([\d.]+)\].* feature (\d+): (\d+) evaluates,"));
 static COST: LazyLock<Regex> = LazyLock::new(|| regex(r"evaluates,.*\bours ([\d.]+) ms GPU"));
@@ -83,6 +102,12 @@ impl Metrics {
         {
             self.count(h * 3600. + m * 60. + s, feature, frames, now);
         }
+        if let Some(c) = SUBRECT.captures(line)
+            && let (Ok(feature), Some(render)) = (c[1].parse::<u32>(), size(&c, 2))
+            && let Some(&(_, _, output)) = self.sizes.iter().find(|s| s.0 == feature)
+        {
+            self.resize(feature, Some((render, output)));
+        }
         if let Some(c) = PACING.captures(line) {
             let (Some(median), Some(p99)) = (num(&c, 1), num(&c, 2)) else { return };
             self.fg_at = Some(now);
@@ -90,7 +115,8 @@ impl Metrics {
             self.low_at = Some(now);
             // Not frames over seconds: the 10 s count time in menus and before the first frame too.
             if median > 0. && self.live_at.is_none_or(|at| now.saturating_duration_since(at) > STALE) {
-                self.push_frame(median, now);
+                self.show(Some(median));
+                self.plot(median, now);
             }
         } else if let Some(c) = COST.captures(line) {
             let rr = line.split(|ch: char| !ch.is_ascii_alphanumeric()).any(|w| w == "RR");
@@ -118,9 +144,12 @@ impl Metrics {
         } else if line.contains("frame generation feature released") {
             (self.multiplier, self.fg_ms) = (None, None);
         } else if let Some(c) = RESOLUTION.captures(line) {
-            self.render = size(&c, 1);
-            self.output = size(&c, 3);
+            let Ok(feature) = c[1].parse() else { return };
+            self.resize(feature, size(&c, 2).zip(size(&c, 4)));
             self.updated = Some(now);
+        } else if let Some(c) = RELEASED.captures(line) {
+            let Ok(feature) = c[1].parse() else { return };
+            self.resize(feature, None);
         } else if line.contains("RECORD started") {
             self.recording_since.get_or_insert(now);
         } else if RECORD_STOP.is_match(line) {
@@ -131,19 +160,39 @@ impl Metrics {
         }
     }
 
-    /// A feature runs once per frame of the game, so two counts give the FPS between them.
+    /// The feature's new sizes, or `None` once the game releases it.
+    fn resize(&mut self, feature: u32, sizes: Option<((u32, u32), (u32, u32))>) {
+        self.sizes.retain(|s| s.0 != feature);
+        self.sizes.extend(sizes.map(|(render, output)| (feature, render, output)));
+        (self.render, self.output) = self.sizes.last().map(|s| (s.1, s.2)).unzip();
+    }
+
+    /// A feature runs once per frame of the game, so two counts give the time of the frames between them.
     fn count(&mut self, at: f64, feature: u32, frames: u64, now: Instant) {
-        let Some((last_at, last)) = self.counts.insert(feature, (at, frames)) else { return };
-        let seconds = (at - last_at).rem_euclid(86_400.);
-        if frames > last && seconds > 0. && seconds <= LIVE.as_secs_f64() {
-            self.push_frame((seconds * 1000. / (frames - last) as f64) as f32, now);
+        let [last, shown] = self.counts.entry(feature).or_insert([(at, frames); 2]);
+        let since = |(then, before): (f64, u64)| {
+            let seconds = (at - then).rem_euclid(86_400.);
+            let playing = frames > before && seconds > 0. && seconds <= LIVE.as_secs_f64();
+            (seconds, playing.then(|| (seconds * 1000. / (frames - before) as f64) as f32))
+        };
+        let ((_, latest), (age, average)) = (since(*last), since(*shown));
+        *last = (at, frames);
+        if age >= READABLE {
+            *shown = *last;
+            self.show(average);
+        }
+        if let Some(ms) = latest {
+            self.plot(ms, now);
             self.live_at = Some(now);
         }
     }
 
-    fn push_frame(&mut self, ms: f32, now: Instant) {
-        self.fps_real = Some(1000. / ms);
-        self.frame_ms = Some(ms);
+    fn show(&mut self, ms: Option<f32>) {
+        self.fps_real = ms.map(|ms| 1000. / ms);
+        self.frame_ms = ms;
+    }
+
+    fn plot(&mut self, ms: f32, now: Instant) {
         if self.history.len() == HISTORY {
             self.history.pop_front();
         }
@@ -176,9 +225,21 @@ impl Metrics {
         m
     }
 
+    /// The FPS to show first, with the locale key of its name: what the player sees, or the game's own without
+    /// frame generation.
+    pub fn fps(&self) -> Option<(f32, &'static str)> {
+        let real = self.fps_real.map(|fps| (fps, "metric.fps_real"));
+        self.fps_shown.map(|fps| (fps, "metric.fps_fg")).or(real)
+    }
+
     /// Total ANR GPU time per real frame.
     pub fn anr_ms(&self) -> Option<f32> {
         [self.sr_ms, self.rr_ms, self.fg_ms].into_iter().flatten().reduce(|a, b| a + b)
+    }
+
+    /// The lowest FPS in `history`. Stands in for the 1% low, which ANR writes only while frame generation runs.
+    pub fn lowest(&self) -> Option<f32> {
+        self.history.iter().copied().reduce(f32::max).map(|ms| 1000. / ms)
     }
 
     pub fn has_data(&self) -> bool {
@@ -194,7 +255,7 @@ struct Tail {
     path: PathBuf,
     offset: u64,
     partial: Vec<u8>,
-    /// Last write of the newest file, as of the last read.
+    /// Last write of the newest file, when we last looked.
     modified: Option<SystemTime>,
 }
 
@@ -226,8 +287,8 @@ impl Tail {
             .max_by_key(|(modified, ..)| *modified)
     }
 
-    /// Complete lines appended since the last call. A cut line waits for the rest.
-    fn read(&mut self, line: &mut impl FnMut(&str)) {
+    /// Turns to the newest file.
+    fn look(&mut self, line: &mut impl FnMut(&str)) {
         let Some((modified, len, path)) = self.newest() else { return };
         self.modified = Some(modified);
         if path != self.path {
@@ -250,20 +311,30 @@ impl Tail {
             self.offset = 0;
             self.partial.clear();
         }
-        if len <= self.offset {
-            return;
+    }
+
+    /// Complete lines appended since the last call. A cut line waits for the rest.
+    fn read(&mut self, look: bool, line: &mut impl FnMut(&str)) {
+        if look {
+            self.look(line);
         }
         let Ok(mut file) = fs::File::open(&self.path) else { return };
         if file.seek(SeekFrom::Start(self.offset)).is_err() {
             return;
         }
-        let Ok(read) = file.take(len - self.offset).read_to_end(&mut self.partial) else { return };
+        let Ok(read) = file.read_to_end(&mut self.partial) else { return };
         self.offset += read as u64;
         let Some(end) = self.partial.iter().rposition(|&b| b == b'\n') else { return };
+        let (mut at, recent) = (0, end.saturating_sub(RECENT));
         for raw in self.partial[..end].split(|&b| b == b'\n') {
-            line(String::from_utf8_lossy(raw).trim_end_matches('\r'));
+            let text = String::from_utf8_lossy(raw);
+            if at >= recent || !text.contains(" evaluates,") {
+                line(text.trim_end_matches('\r'));
+            }
+            at += raw.len() + 1;
         }
-        self.partial.drain(..=end);
+        // Not `drain`: that would keep the room of the first read.
+        self.partial = self.partial.split_off(end + 1);
     }
 }
 
@@ -274,7 +345,7 @@ struct CsvColumns {
     index: usize,
 }
 
-/// Follows one game's logs. Call [`Monitor::poll`] twice a second.
+/// Follows one game's logs. Call [`Monitor::poll`] ten times a second.
 pub struct Monitor {
     logs: Vec<Tail>,
     csv: Vec<Tail>,
@@ -282,6 +353,8 @@ pub struct Monitor {
     /// `(at_ms, real_interval_ms)` of the last 10 s.
     frames: VecDeque<(f64, f32)>,
     metrics: Metrics,
+    /// When we last looked for newer files.
+    looked: Option<Instant>,
     /// When the game started, while it has not written a log or CSV since.
     silent_since: Option<SystemTime>,
 }
@@ -294,6 +367,7 @@ impl Monitor {
             columns: None,
             frames: VecDeque::new(),
             metrics: Metrics::default(),
+            looked: None,
             silent_since: None,
         }
     }
@@ -305,12 +379,16 @@ impl Monitor {
     }
 
     pub fn poll(&mut self, now: Instant) -> Metrics {
+        let look = self.looked.is_none_or(|at| now.saturating_duration_since(at) >= LOOK);
+        if look {
+            self.looked = Some(now);
+        }
         let (metrics, columns, frames) = (&mut self.metrics, &mut self.columns, &mut self.frames);
         let mut min_index = u64::MAX;
         let mut rows = Vec::new();
         for tail in &mut self.csv {
             let previous = tail.path.clone();
-            tail.read(&mut |line| {
+            tail.read(look, &mut |line| {
                 let cells: Vec<&str> = line.split(',').map(str::trim).collect();
                 let column = |name: &str| cells.iter().position(|c| *c == name);
                 if let (Some(at), Some(interval), Some(index)) =
@@ -340,10 +418,12 @@ impl Monitor {
             sorted.sort_by(f32::total_cmp);
             metrics.low_1 = Some(1000. / sorted[(sorted.len() - 1) * 99 / 100]);
             (metrics.low_at, metrics.live_at) = (Some(now), Some(now));
-            metrics.push_frame(sum / count as f32, now);
+            let ms = sum / count as f32;
+            metrics.show(Some(ms));
+            metrics.plot(ms, now);
         }
         for tail in &mut self.logs {
-            tail.read(&mut |line| metrics.parse_line(line, now));
+            tail.read(look, &mut |line| metrics.parse_line(line, now));
         }
         let mut view = metrics.view(now);
         if let Some(since) = self.silent_since {
