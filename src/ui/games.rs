@@ -368,7 +368,7 @@ impl Menu {
                     .flex_none()
                     .flex_wrap()
                     .gap(px(8.))
-                    .child(metric(t!("metric.fps").into_owned(), value(m.fps_shown, 0), IconName::Activity))
+                    .child(metric(t!("metric.fps_real").into_owned(), value(m.fps_real, 0), IconName::Activity))
                     .child(metric(t!("metric.cost").into_owned(), format!("{} ms", value(m.anr_ms(), 1)), IconName::Timer))
                     .child(metric(t!("metric.multiplier").into_owned(), m.multiplier.map_or_else(|| "—".to_owned(), |k| format!("{k}X")), IconName::Copy))
                     .child(metric(

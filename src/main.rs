@@ -439,6 +439,11 @@ fn run(controller: Rc<RefCell<Controller>>, cx: &mut App) {
                 }
                 if tick % 5 == 0 {
                     controller.check_focus(cx);
+                    controller.state.update(cx, |state, cx| {
+                        if state.poll_metrics() {
+                            cx.notify();
+                        }
+                    });
                 }
                 if tick % 30 == 0 {
                     controller.check_alive(cx);
@@ -447,13 +452,6 @@ fn run(controller: Rc<RefCell<Controller>>, cx: &mut App) {
                         updater::next(&state, cx);
                         selfupdate::next(&state, cx);
                     }
-                }
-                if tick % 10 == 0 {
-                    controller.state.update(cx, |state, cx| {
-                        if state.poll_metrics() {
-                            cx.notify();
-                        }
-                    });
                 }
                 if controller.stale.replace(false) {
                     controller.sync(cx);

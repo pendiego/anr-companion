@@ -302,9 +302,9 @@ choice.folder:
 choice.clear:
   en: "Clear"
   pt-BR: "Limpar"
-metric.fps:
-  en: "Estimated FPS"
-  pt-BR: "FPS estimado"
+metric.fps_fg:
+  en: "With FG (calculated)"
+  pt-BR: "Com FG (calculado)"
 metric.fps_real:
   en: "Real FPS"
   pt-BR: "FPS real"

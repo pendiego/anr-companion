@@ -103,7 +103,7 @@ fn ini_update_keeps_a_change_made_outside() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "a = 2\nb = 9\n");
 }
 
-const PACING: &str = "[12:00:01] pacing: 600 real frames in 10.0 s, interval median 16.60 p99 25.00 max 30.00 ms";
+const PACING: &str = "[12:00:01.000] [info] pacing: 600 real frames in 10.0 s, interval median 16.00 p99 25.00 max 30.00 ms";
 
 #[test]
 fn telemetry_reads_pacing_and_costs() {
@@ -114,13 +114,13 @@ fn telemetry_reads_pacing_and_costs() {
         "x SR feature 1: 120 evaluates, 0 skipped, ours 1.234 ms GPU (median of 120)",
         "x RR feature 2: 120 evaluates, ours 2.000 ms GPU (median of 120)",
         "multi-frame count 3 (4X) from evaluate 7",
-        "final GPU ms (medians): frame in 1.0 pair 2.0, per generated frame phase 0.5 out 0.25, 4X",
+        "GPU ms (medians): frame in 1.0 pair 2.0, per generated frame phase 0.5 out 0.25, 4X",
         PACING,
     ] {
         m.parse_line(line, now);
     }
     let v = m.view(now);
-    assert_eq!((v.fps_real, v.fps_shown, v.low_1), (Some(60.), Some(240.), Some(40.)));
+    assert_eq!((v.fps_real, v.fps_shown, v.low_1), (Some(62.5), Some(250.), Some(40.)));
     assert_eq!((v.sr_ms, v.rr_ms, v.fg_ms), (Some(1.234), Some(2.0), Some(3.0 + 3.0 * 0.75)));
     assert_eq!((v.render, v.output), (Some((1920, 1080)), Some((3840, 2160))));
 
@@ -140,6 +140,40 @@ fn telemetry_reads_pacing_and_costs() {
 }
 
 #[test]
+fn telemetry_measures_fps_from_frame_counts() {
+    let now = Instant::now();
+    let count = |time: &str, feature: &str, frames: u32| {
+        format!("[{time}] {feature}: {frames} evaluates, 0 failed, 1 resets; ours 5.454 ms GPU (median of 120)")
+    };
+    let fps = |m: &Metrics, at| m.view(at).fps_real.map(f32::round);
+    let mut m = Metrics::default();
+    m.parse_line(&count("23:59:59.700", "RR feature 1", 1000), now);
+    assert_eq!(fps(&m, now), None);
+    // Across midnight.
+    m.parse_line(&count("00:00:00.200", "RR feature 1", 1030), now);
+    assert_eq!(fps(&m, now), Some(60.));
+    // Another feature has its own count.
+    m.parse_line(&count("00:00:00.300", "SR feature 2", 5), now);
+    m.parse_line(&count("00:00:00.800", "SR feature 2", 50), now);
+    assert_eq!(fps(&m, now), Some(90.));
+    // The 10 s average does not replace it, but brings the 1% low.
+    m.parse_line("[00:00:00.900] [info] multi-frame count 2 (3X) from evaluate 1", now);
+    m.parse_line(PACING, now);
+    let v = m.view(now);
+    assert_eq!((fps(&m, now), v.fps_shown.map(f32::round), v.low_1), (Some(90.), Some(270.), Some(40.)));
+    // Nothing is calculated once frame generation stops.
+    m.parse_line("[00:00:01.000] [info] frame generation feature released", now);
+    assert_eq!((fps(&m, now), m.view(now).fps_shown), (Some(90.), None));
+    // A pause is not a slow frame, and the last number does not outlive it.
+    let later = now + Duration::from_secs(20);
+    assert_eq!(fps(&m, later), None);
+    m.parse_line(&count("00:00:20.800", "SR feature 2", 51), later);
+    assert_eq!(fps(&m, later), None);
+    m.parse_line(&count("00:00:21.300", "SR feature 2", 66), later);
+    assert_eq!(fps(&m, later), Some(30.));
+}
+
+#[test]
 fn telemetry_tail_handles_cut_lines_and_new_logs() {
     let t = Temp::new("tail");
     let log = t.file("anr/a.log", b"");
@@ -149,12 +183,12 @@ fn telemetry_tail_handles_cut_lines_and_new_logs() {
     write!(file, "{head}").unwrap();
     assert_eq!(monitor.poll(Instant::now()).fps_real, None);
     write!(file, "{rest}\r\n").unwrap();
-    assert_eq!(monitor.poll(Instant::now()).fps_real, Some(60.));
+    assert_eq!(monitor.poll(Instant::now()).fps_real, Some(62.5));
 
     std::thread::sleep(Duration::from_millis(20));
-    t.file("anr/b.log", PACING.replace("600 real", "300 real").as_bytes());
+    t.file("anr/b.log", PACING.replace("median 16.00", "median 32.00").as_bytes());
     fs::OpenOptions::new().append(true).open(t.0.join("anr/b.log")).unwrap().write_all(b"\n").unwrap();
-    assert_eq!(monitor.poll(Instant::now()).fps_real, Some(30.));
+    assert_eq!(monitor.poll(Instant::now()).fps_real, Some(31.25));
 }
 
 #[test]
@@ -806,7 +840,7 @@ fn overlay_takeover_is_reversible() {
     hotkeys::take_overlay(&game.layout(), &mut saved).unwrap();
     hotkeys::take_overlay(&game.layout(), &mut saved).unwrap();
     let file = IniFile::load(&ini).unwrap();
-    for (key, value) in [("overlay", "0"), ("overlay_key", ""), ("profile", "1"), ("summary_seconds", "2")] {
+    for (key, value) in [("overlay", "0"), ("overlay_key", ""), ("profile", "1"), ("summary_seconds", "0.5")] {
         assert_eq!(file.get(None, key), Some(value), "{key}");
     }
     hotkeys::restore_overlay(&game.layout(), &mut saved).unwrap();
