@@ -262,10 +262,7 @@ fn screens() {
             }
         }
         use anr_companion::selfupdate::{SelfUpdate, VERSION};
-        h.cx.update(|cx| state.update(cx, |s, _| {
-            s.config.seen_version = "0.0.1".into();
-            s.release_notes = Some("• Update notifications\n• Bug reports on GitHub".into());
-        }));
+        h.cx.update(|cx| state.update(cx, |s, _| s.config.seen_version = "0.0.1".into()));
         h.menu(&format!("{lang}-whats-new"), &state, (880., 600.), false, |_, _, _| {});
         assert_eq!(h.cx.update(|cx| state.read(cx).config.seen_version.clone()), VERSION);
         let Latest::Ready(next) = release("v1.2.3") else { unreachable!() };

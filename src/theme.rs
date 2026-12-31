@@ -4,7 +4,7 @@
 use std::{borrow::Cow, sync::Arc};
 
 use gpui::{App, FontFeatures, Hsla, Rgba, TextRenderingMode, px};
-use gpui_component::{Theme, ThemeMode};
+use gpui_component::{Theme, ThemeMode, scroll::ScrollbarMode};
 
 use crate::config::Accent;
 
@@ -65,6 +65,8 @@ pub fn init(cx: &mut App) {
         theme.font_size = px(15.);
         theme.radius = px(12.);
         theme.radius_lg = px(18.);
+        // Hidden until it moves, it made long text look cut.
+        theme.scrollbar_mode = ScrollbarMode::Always;
         let hsla = |c: Rgba| Hsla::from(c);
         let c = &mut theme.colors;
         // Windows are glass: the views paint their own surfaces.
