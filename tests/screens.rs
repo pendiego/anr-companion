@@ -108,7 +108,7 @@ fn fake_game(root: &Path, name: &str, install: &str) -> Game {
 }
 
 fn release(tag: &str) -> Latest {
-    Latest::Ready(Arc::new(Release { tag: tag.into(), assets: Vec::new() }))
+    Latest::Ready(Arc::new(Release { tag: tag.into(), files: String::new() }))
 }
 
 fn live_metrics() -> Metrics {

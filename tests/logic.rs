@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     fs,
-    io::Write,
+    io::{BufRead, BufReader, Write},
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -862,7 +862,7 @@ fn anr_1_installs_keep_their_names_and_are_never_updated() {
     t.fixture("OptiScaler/custom/Apex Neural Rendering FG/dlssg/nr_fg.ini", "nr_fg.ini");
     let opti = t.fixture("OptiScaler.ini", "OptiScaler.ini");
     let mut state = AppState::new(t.0.join("config.toml"));
-    state.latest = Latest::Ready(install::Release { tag: "v2".into(), assets: Vec::new() }.into());
+    state.latest = Latest::Ready(install::Release { tag: "v2".into(), files: String::new() }.into());
     state.set_games(vec![Game::inspect(Some("g".into()), "g".into(), t.0.clone(), None, true).unwrap()]);
     assert_eq!(state.outdated("g"), None);
 
@@ -903,6 +903,45 @@ fn install_rejects_bad_downloads() {
     let (zip, hash) = package(&t, &["game/anr/anr.ini"]);
     install::verify_and_extract(&zip, &hash, &dest).unwrap();
     assert!(dest.join("game/anr/anr.ini").is_file());
+}
+
+#[test]
+fn releases_are_found_without_the_github_api() {
+    let t = Temp::new("release");
+    let hash: String = Sha256::digest(b"new app").iter().map(|b| format!("{b:02x}")).collect();
+    let sums = format!("{hash}  app.exe\n{}  bad.exe\n", "0".repeat(64));
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let releases = format!("http://{}/old/releases", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in server.incoming() {
+            let mut stream = stream.unwrap();
+            let head: Vec<String> =
+                BufReader::new(&stream).lines().map(Result::unwrap).take_while(|line| !line.is_empty()).collect();
+            let to = |path: &str| format!("302 Found\r\nLocation: {path}\r\nContent-Length: 0\r\n\r\n");
+            let ok = |body: &str| format!("200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            let answer = match head[0].split(' ').nth(1).unwrap() {
+                // The repository changed its name.
+                "/old/releases/latest" => to("/new/releases/latest"),
+                "/new/releases/latest" => to("/new/releases/tag/v2"),
+                "/new/releases/tag/v2" => ok("a page"),
+                "/new/releases/download/v2/SHA256SUMS.txt" => ok(&sums),
+                "/new/releases/download/v2/app.exe" | "/new/releases/download/v2/bad.exe" => ok("new app"),
+                "/empty/releases/latest" => to("/empty/releases"),
+                "/empty/releases" => ok("a page"),
+                _ => "403 Forbidden\r\nContent-Length: 0\r\n\r\n".into(),
+            };
+            write!(stream, "HTTP/1.1 {}", answer.replacen("\r\n", "\r\nConnection: close\r\n", 1)).unwrap();
+        }
+    });
+    let release = install::Release::newest(&releases).unwrap();
+    assert_eq!(release.tag, "v2");
+    let dest = t.0.join("app.exe");
+    release.fetch_file("app.exe", &dest).unwrap();
+    assert_eq!(fs::read(&dest).unwrap(), b"new app");
+    assert!(matches!(release.fetch_file("bad.exe", &dest), Err(install::Error::Hash)));
+    assert!(!dest.exists());
+    assert!(release.fetch_file("other.exe", &dest).is_err());
+    assert!(install::Release::newest(&releases.replace("old", "empty")).is_err(), "nothing released yet");
 }
 
 #[test]
@@ -952,7 +991,7 @@ fn updates_are_due_only_where_anr_is_older() {
     let saved = state.config.games["old"].saved.clone();
     assert!(!saved.is_empty());
 
-    state.latest = Latest::Ready(install::Release { tag: "v2".into(), assets: Vec::new() }.into());
+    state.latest = Latest::Ready(install::Release { tag: "v2".into(), files: String::new() }.into());
     assert_eq!((state.outdated("old"), state.outdated("plain")), (Some("v2"), None));
     state.updated("old", "v2".into());
     assert_eq!(state.outdated("old"), None);

@@ -10,7 +10,7 @@ use crate::{
     state::AppState,
 };
 
-const LATEST: &str = "https://api.github.com/repos/pendiego/anr-companion/releases/latest";
+const RELEASES: &str = "https://github.com/pendiego/anr-companion/releases";
 /// The release asset that replaces the running program.
 const ASSET: &str = "anr-companion.exe";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -58,7 +58,7 @@ pub fn clean() {
 
 /// Asks GitHub whether a newer app was released.
 pub fn check(state: &Entity<AppState>, cx: &mut App) {
-    let task = cx.background_spawn(async { Release::from_api(LATEST) });
+    let task = cx.background_spawn(async { Release::newest(RELEASES) });
     let state = state.clone();
     cx.spawn(async move |cx| {
         match task.await {
