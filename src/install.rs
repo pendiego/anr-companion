@@ -15,13 +15,14 @@ use std::{
 
 use rust_i18n::t;
 use sha2::{Digest, Sha256};
+use ureq::ResponseExt as _;
 
 use crate::{
     game::{self, InstallKind, Layout},
     ini::IniFile,
 };
 
-const RELEASES: &str = "https://api.github.com/repos/apex-compute/ANR/releases";
+const RELEASES: &str = "https://github.com/apex-compute/ANR/releases";
 /// ANR 1.0: the last frame-generation-only beta. No release follows it.
 pub const BETA_TAG: &str = "FG-V.B20";
 
@@ -103,68 +104,66 @@ impl From<zip::result::ZipError> for Error {
 
 pub struct Release {
     pub tag: String,
-    /// `(name, url)`
-    pub assets: Vec<(String, String)>,
+    /// The address its files are under.
+    pub files: String,
 }
 
 impl Release {
     pub fn latest() -> Result<Release, Error> {
-        Release::from_api(&format!("{RELEASES}/latest"))
+        Release::newest(RELEASES)
     }
 
     /// The release `package` comes from: the newest one, or the last of ANR 1.0.
     pub fn of(package: Package) -> Result<Release, Error> {
-        if package.is_beta() { Release::from_api(&format!("{RELEASES}/tags/{BETA_TAG}")) } else { Release::latest() }
+        if !package.is_beta() {
+            return Release::latest();
+        }
+        Ok(Release { tag: BETA_TAG.to_owned(), files: format!("{RELEASES}/download/{BETA_TAG}") })
     }
 
-    /// Reads one release from a GitHub API address.
-    pub fn from_api(url: &str) -> Result<Release, Error> {
-        let text = get(url)?.into_body().read_to_string()?;
-        let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| Error::Other(e.to_string()))?;
-        let assets = json["assets"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|a| Some((a["name"].as_str()?.to_owned(), a["browser_download_url"].as_str()?.to_owned())))
-            .collect();
-        let tag = json["tag_name"].as_str().ok_or_else(|| Error::Other("no release".into()))?;
+    /// The newest release of a repository, from its releases page: `/latest` there leads to `/tag/<tag>`.
+    /// GitHub's API says the same, but only 60 times an hour to everyone behind one address (#7).
+    pub fn newest(releases: &str) -> Result<Release, Error> {
+        let page = get(&format!("{releases}/latest"))?.get_uri().to_string();
+        let (releases, tag) = page.split_once("/tag/").ok_or_else(|| Error::Other("no release".into()))?;
         // The tag names a cache folder.
         if tag.contains(['/', '\\']) || tag.starts_with('.') {
             return Err(Error::Other(format!("unexpected tag {tag}")));
         }
-        Ok(Release { tag: tag.to_owned(), assets })
+        Ok(Release { tag: tag.to_owned(), files: format!("{releases}/download/{tag}") })
     }
 
-    fn asset(&self, matches: impl Fn(&str) -> bool) -> Result<&(String, String), Error> {
-        self.assets.iter().find(|(name, _)| matches(name)).ok_or_else(|| Error::Other("asset missing".into()))
+    /// The name of one file, and the hash it must have. `SHA256SUMS.txt` lists them all.
+    fn asset(&self, matches: impl Fn(&str) -> bool) -> Result<(String, String), Error> {
+        let sums = get(&format!("{}/SHA256SUMS.txt", self.files))?.into_body().read_to_string()?;
+        sums.lines()
+            .filter_map(|l| l.split_once(char::is_whitespace))
+            .map(|(hash, name)| (name.trim().trim_start_matches('*'), hash))
+            // The name becomes a path.
+            .find(|(name, _)| matches(name) && !name.contains(['/', '\\']))
+            .map(|(name, hash)| (name.to_owned(), hash.to_owned()))
+            .ok_or_else(|| Error::Other("asset missing".into()))
     }
 
     /// Downloads, verifies and extracts one package; returns its folder. `progress` gets 0.0 to 1.0.
     pub fn fetch(&self, package: Package, progress: impl FnMut(f32)) -> Result<PathBuf, Error> {
-        let (name, url) = self.asset(|n| n.starts_with("anr-") && n.ends_with(package.suffix()))?;
+        let (name, expected) = self.asset(|n| n.starts_with("anr-") && n.ends_with(package.suffix()))?;
         let dir = cache_dir().join(&self.tag);
         let dest = dir.join(name.trim_end_matches(".zip"));
         if dest.join("uninstall.ps1").is_file() {
             return Ok(dest);
         }
         fs::create_dir_all(&dir)?;
-        let zip = dir.join(name);
-        let expected = self.download(name, url, &zip, progress)?;
+        let zip = dir.join(&name);
+        self.download(&name, &zip, progress)?;
         verify_and_extract(&zip, &expected, &dest)?;
         fs::remove_file(&zip)?;
         Ok(dest)
     }
 
-    /// Saves one asset to `dest`; returns the hash `SHA256SUMS.txt` says it must have.
-    fn download(&self, name: &str, url: &str, dest: &Path, mut progress: impl FnMut(f32)) -> Result<String, Error> {
-        let sums = get(&self.asset(|n| n == "SHA256SUMS.txt")?.1)?.into_body().read_to_string()?;
-        let expected = sums
-            .lines()
-            .filter_map(|l| l.split_once(char::is_whitespace))
-            .find(|(_, file)| file.trim().trim_start_matches('*') == name)
-            .map(|(hash, _)| hash.to_owned())
-            .ok_or(Error::Hash)?;
-        let response = get(url)?;
+    /// Saves one asset to `dest`.
+    fn download(&self, name: &str, dest: &Path, mut progress: impl FnMut(f32)) -> Result<(), Error> {
+        let response = get(&format!("{}/{name}", self.files))?;
         let total = response.body().content_length().unwrap_or(0);
         let mut body = response.into_body().into_reader();
         let mut file = fs::File::create(dest)?;
@@ -181,13 +180,13 @@ impl Release {
                 progress(done as f32 / total as f32);
             }
         }
-        Ok(expected)
+        Ok(())
     }
 
     /// Downloads one asset to `dest`, keeping it only when its hash is right.
     pub fn fetch_file(&self, name: &str, dest: &Path) -> Result<(), Error> {
-        let (name, url) = self.asset(|n| n == name)?;
-        let expected = self.download(name, url, dest, |_| {})?;
+        let (name, expected) = self.asset(|n| n == name)?;
+        self.download(&name, dest, |_| {})?;
         verify(dest, &expected)
     }
 }
