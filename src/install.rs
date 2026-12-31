@@ -1,0 +1,332 @@
+//! Downloads the official ANR release on demand and runs its own install scripts.
+//! Apex's binaries carry no redistribution licence here: nothing is bundled.
+
+use std::{
+    collections::HashSet,
+    fmt, fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
+
+use rust_i18n::t;
+use sha2::{Digest, Sha256};
+
+use crate::{
+    game::{InstallKind, Layout},
+    ini::IniFile,
+};
+
+const LATEST: &str = "https://api.github.com/repos/apex-compute/ANR/releases/latest";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Package {
+    Standalone,
+    OptiScalerFull,
+    OptiScalerAddon,
+}
+
+impl Package {
+    /// The package an install came from.
+    pub fn of(kind: InstallKind) -> Option<Package> {
+        match kind {
+            InstallKind::None => None,
+            InstallKind::Standalone => Some(Self::Standalone),
+            InstallKind::OptiScaler => Some(Self::OptiScalerFull),
+            InstallKind::OptiScalerAddon => Some(Self::OptiScalerAddon),
+        }
+    }
+
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::Standalone => "-standalone.zip",
+            Self::OptiScalerFull => "-optiscaler-full.zip",
+            Self::OptiScalerAddon => "-optiscaler-addon.zip",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Error {
+    /// The download does not match `SHA256SUMS.txt`.
+    Hash,
+    /// The official script failed; this is its stderr.
+    Script(String),
+    /// The game was opened, or its install changed, before the update could start.
+    Busy,
+    Other(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Hash => f.write_str(&t!("install.bad_hash")),
+            Self::Busy => f.write_str("the game is in use"),
+            Self::Script(text) | Self::Other(text) => f.write_str(text),
+        }
+    }
+}
+
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Self::Other(e.to_string())
+    }
+}
+
+impl From<ureq::Error> for Error {
+    fn from(e: ureq::Error) -> Self {
+        Self::Other(e.to_string())
+    }
+}
+
+impl From<zip::result::ZipError> for Error {
+    fn from(e: zip::result::ZipError) -> Self {
+        Self::Other(e.to_string())
+    }
+}
+
+pub struct Release {
+    pub tag: String,
+    /// `(name, url)`
+    pub assets: Vec<(String, String)>,
+}
+
+impl Release {
+    pub fn latest() -> Result<Release, Error> {
+        let text = get(LATEST)?.into_body().read_to_string()?;
+        let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| Error::Other(e.to_string()))?;
+        let assets = json["assets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| Some((a["name"].as_str()?.to_owned(), a["browser_download_url"].as_str()?.to_owned())))
+            .collect();
+        let tag = json["tag_name"].as_str().ok_or_else(|| Error::Other("no release".into()))?;
+        // The tag names a cache folder.
+        if tag.contains(['/', '\\']) || tag.starts_with('.') {
+            return Err(Error::Other(format!("unexpected tag {tag}")));
+        }
+        Ok(Release { tag: tag.to_owned(), assets })
+    }
+
+    fn asset(&self, matches: impl Fn(&str) -> bool) -> Result<&(String, String), Error> {
+        self.assets.iter().find(|(name, _)| matches(name)).ok_or_else(|| Error::Other("asset missing".into()))
+    }
+
+    /// Downloads, verifies and extracts one package; returns its folder. `progress` gets 0.0 to 1.0.
+    pub fn fetch(&self, package: Package, mut progress: impl FnMut(f32)) -> Result<PathBuf, Error> {
+        let (name, url) = self.asset(|n| n.starts_with("anr-") && n.ends_with(package.suffix()))?;
+        let dir = cache_dir().join(&self.tag);
+        let dest = dir.join(name.trim_end_matches(".zip"));
+        if dest.join("uninstall.ps1").is_file() {
+            return Ok(dest);
+        }
+        fs::create_dir_all(&dir)?;
+        let sums = get(&self.asset(|n| n == "SHA256SUMS.txt")?.1)?.into_body().read_to_string()?;
+        let expected = sums
+            .lines()
+            .filter_map(|l| l.split_once(char::is_whitespace))
+            .find(|(_, file)| file.trim().trim_start_matches('*') == name)
+            .map(|(hash, _)| hash.to_owned())
+            .ok_or(Error::Hash)?;
+        let zip = dir.join(name);
+        let response = get(url)?;
+        let total = response.body().content_length().unwrap_or(0);
+        let mut body = response.into_body().into_reader();
+        let mut file = fs::File::create(&zip)?;
+        let mut buffer = vec![0; 256 << 10];
+        let mut done = 0u64;
+        loop {
+            let n = body.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            file.write_all(&buffer[..n])?;
+            done += n as u64;
+            if total > 0 {
+                progress(done as f32 / total as f32);
+            }
+        }
+        drop(file);
+        verify_and_extract(&zip, &expected, &dest)?;
+        fs::remove_file(&zip)?;
+        Ok(dest)
+    }
+}
+
+fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>, Error> {
+    Ok(ureq::get(url).header("User-Agent", "anr-companion").call()?)
+}
+
+/// One install, update or removal at a time: they share the downloads and may share a game.
+pub fn turn() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Deletes the downloads of every release not in `keep`.
+pub fn prune(keep: &HashSet<String>) {
+    for entry in fs::read_dir(cache_dir()).into_iter().flatten().flatten() {
+        if !keep.contains(&*entry.file_name().to_string_lossy()) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+pub fn cache_dir() -> PathBuf {
+    dirs::data_local_dir().unwrap_or_default().join("ANR Companion/packages")
+}
+
+fn sha256(path: &Path) -> io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; 256 << 10];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            return Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect());
+        }
+        hasher.update(&buffer[..n]);
+    }
+}
+
+/// Extracts `zip` into `dest` only when its hash is right. A bad download is deleted.
+pub fn verify_and_extract(zip: &Path, expected: &str, dest: &Path) -> Result<(), Error> {
+    if !sha256(zip)?.eq_ignore_ascii_case(expected) {
+        fs::remove_file(zip)?;
+        return Err(Error::Hash);
+    }
+    let mut archive = zip::ZipArchive::new(fs::File::open(zip)?)?;
+    // Refuse the whole package before writing anything if one entry would escape.
+    for i in 0..archive.len() {
+        let entry = archive.by_index_raw(i)?;
+        if entry.enclosed_name().is_none() {
+            return Err(Error::Other(format!("unsafe path in package: entry {i}")));
+        }
+    }
+    let mut partial = dest.as_os_str().to_owned();
+    partial.push(".partial");
+    let partial = PathBuf::from(partial);
+    let _ = fs::remove_dir_all(&partial);
+    archive.extract(&partial)?;
+    let _ = fs::remove_dir_all(dest);
+    fs::rename(&partial, dest)?;
+    Ok(())
+}
+
+/// Runs `install.ps1` or `uninstall.ps1` of an extracted package, windowless.
+/// The scripts back up, keep the user's `.ini` and refuse a running game.
+pub fn run_script(package: &Path, script: &str, exe_dir: &Path) -> Result<(), Error> {
+    let mut command = Command::new("powershell");
+    command
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(package.join(script))
+        .arg("-Game")
+        .arg(exe_dir);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
+    let output = command.output()?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(Error::Script(String::from_utf8_lossy(&output.stderr).trim().to_owned()))
+    }
+}
+
+/// Brings an install to the release in `package`, keeping its settings. `installed` is the release it has now.
+pub fn update(package: &Path, kind: InstallKind, exe_dir: &Path, installed: Option<&str>) -> Result<(), Error> {
+    let stock = installed
+        .filter(|_| kind == InstallKind::OptiScaler)
+        .and_then(|tag| fs::read_dir(cache_dir().join(tag)).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path().join("game/OptiScaler.ini"))
+        .find(|p| p.is_file());
+    replace(kind, exe_dir, stock.as_deref(), || run_script(package, "install.ps1", exe_dir))
+}
+
+/// Runs `install` over an existing install. If it fails, every file goes back to how it was.
+///
+/// The official scripts keep ANR's own `.ini` files but reset `OptiScaler.ini`, so its values are written again.
+/// `stock` is that file as the old release shipped it: what the user never changed follows the new release.
+pub fn replace(
+    kind: InstallKind,
+    exe_dir: &Path,
+    stock: Option<&Path>,
+    install: impl FnOnce() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let layout = Layout::of(exe_dir, kind);
+    let mut files = match kind {
+        InstallKind::None => Vec::new(),
+        InstallKind::Standalone => vec![exe_dir.join("_nvngx.dll"), exe_dir.join("anr")],
+        // OptiScaler loads under one of these names.
+        InstallKind::OptiScaler => {
+            ["OptiScaler", "dxgi.dll", "winmm.dll", "version.dll"].map(|f| exe_dir.join(f)).to_vec()
+        }
+        // `<add-on>/dlss/anr_sr.ini`
+        InstallKind::OptiScalerAddon => {
+            layout.sr.iter().filter_map(|p| p.ancestors().nth(2)).map(Path::to_owned).collect()
+        }
+    };
+    files.extend(layout.opti.clone());
+    files.retain(|f| f.exists());
+
+    let settings = layout.opti.as_deref().map(IniFile::load).transpose()?;
+    let stock = stock.map(IniFile::load).transpose()?;
+    // ponytail: a power cut halfway leaves this copy in %TEMP% for a person to restore, not the app.
+    let safe = std::env::temp_dir().join(format!("anr-companion-before-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&safe);
+    let copies: Vec<PathBuf> = (0..files.len()).map(|i| safe.join(i.to_string())).collect();
+    fs::create_dir_all(&safe)?;
+    if let Err(error) = files.iter().zip(&copies).try_for_each(|(file, copy)| set_aside(file, copy)) {
+        let _ = fs::remove_dir_all(&safe);
+        return Err(error.into());
+    }
+
+    let result = install().and_then(|()| {
+        if let (Some(path), Some(settings)) = (&layout.opti, &settings) {
+            IniFile::update(path, &settings.changes_from(stock.as_ref()))?;
+        }
+        Ok(())
+    });
+    if let Err(error) = &result
+        && let Err(lost) = files.iter().zip(&copies).try_for_each(|(file, copy)| put_back(copy, file))
+    {
+        return Err(Error::Other(t!("update.not_restored", error = error, lost = lost, copy = safe.display()).into_owned()));
+    }
+    let _ = fs::remove_dir_all(&safe);
+    result
+}
+
+/// Copies a file or folder. Fails when a file is in use or protected: better now than halfway through replacing it.
+fn set_aside(from: &Path, to: &Path) -> io::Result<()> {
+    if from.is_dir() {
+        fs::create_dir_all(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            set_aside(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        return Ok(());
+    }
+    let named = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", from.display()));
+    fs::OpenOptions::new().append(true).open(from).map_err(named)?;
+    fs::copy(from, to).map(drop).map_err(named)
+}
+
+/// Copies back what is missing or different, and touches nothing else.
+fn put_back(from: &Path, to: &Path) -> io::Result<()> {
+    if from.is_dir() {
+        fs::create_dir_all(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            put_back(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        return Ok(());
+    }
+    if fs::read(to).is_ok_and(|now| fs::read(from).is_ok_and(|before| before == now)) {
+        return Ok(());
+    }
+    fs::copy(from, to).map(drop)
+}

@@ -1,0 +1,425 @@
+//! Game discovery, ANR install detection and the option table behind the game page.
+//! The game's `.ini` files are the only source of truth for every option here.
+
+use std::{
+    collections::HashSet,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+use crate::ini::IniFile;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallKind {
+    None,
+    Standalone,
+    OptiScaler,
+    OptiScalerAddon,
+}
+
+impl InstallKind {
+    pub fn is_optiscaler(self) -> bool {
+        matches!(self, Self::OptiScaler | Self::OptiScalerAddon)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Game {
+    pub id: String,
+    pub name: String,
+    pub root: PathBuf,
+    pub exe_dir: PathBuf,
+    pub kind: InstallKind,
+    pub has_dlss: bool,
+    pub anti_cheat: bool,
+    pub manual: bool,
+    /// Wide artwork Steam keeps on this PC.
+    pub art: Option<PathBuf>,
+}
+
+const MAX_DEPTH: usize = 6;
+const NOT_THE_GAME: [&str; 7] =
+    ["crash", "setup", "redist", "unins", "launcher", "easyanticheat", "battleye"];
+const ANR_DIR: &str = "OptiScaler/custom/Apex Neural Rendering";
+
+/// Visits every entry below `dir`, `depth` levels deep.
+fn walk(dir: &Path, depth: usize, visit: &mut impl FnMut(&fs::DirEntry, bool)) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else { continue };
+        visit(&entry, kind.is_dir());
+        if kind.is_dir() && depth > 1 {
+            walk(&entry.path(), depth - 1, visit);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Scan {
+    shipping: Option<PathBuf>,
+    biggest: Option<(u64, PathBuf)>,
+    has_dlss: bool,
+    anti_cheat: bool,
+}
+
+fn scan(root: &Path) -> Scan {
+    let mut found = Scan::default();
+    walk(root, MAX_DEPTH, &mut |entry, is_dir| {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if is_dir {
+            found.anti_cheat |= name == "easyanticheat" || name == "battleye";
+            return;
+        }
+        if name == "sl.interposer.dll" || (name.starts_with("nvngx_dlss") && name.ends_with(".dll")) {
+            // ANR ships its own nvngx_dlss*.dll under OptiScaler/custom.
+            found.has_dlss |= !entry.path().components().any(|c| c.as_os_str() == "OptiScaler");
+        }
+        if !name.ends_with(".exe") || NOT_THE_GAME.iter().any(|w| name.contains(w)) {
+            return;
+        }
+        let Some(dir) = entry.path().parent().map(Path::to_owned) else { return };
+        if name.ends_with("-win64-shipping.exe") {
+            found.shipping = Some(dir);
+            return;
+        }
+        let size = entry.metadata().map_or(0, |m| m.len());
+        if found.biggest.as_ref().is_none_or(|(best, _)| size > *best) {
+            found.biggest = Some((size, dir));
+        }
+    });
+    found
+}
+
+/// Folder of the game's `.exe`: the Unreal shipping one, else the biggest that is not a helper.
+pub fn find_exe_dir(root: &Path) -> Option<PathBuf> {
+    let found = scan(root);
+    found.shipping.or(found.biggest.map(|(_, dir)| dir))
+}
+
+/// The add-on's install record, up to 4 levels below the `.exe`.
+fn addon_record(exe_dir: &Path) -> Option<PathBuf> {
+    let mut record = None;
+    walk(exe_dir, 4, &mut |entry, is_dir| {
+        if !is_dir && entry.file_name() == "anr_optiscaler_addon.json" {
+            record = Some(entry.path());
+        }
+    });
+    record
+}
+
+/// Every process and its executable. Takes a while: not for the UI thread, and not often.
+pub fn processes() -> Vec<(u32, PathBuf)> {
+    let Ok(mut system) = System::new().map_err(|e| log::error!("process list: {e}")) else { return Vec::new() };
+    let exe = ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet);
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, exe);
+    system.processes().iter().filter_map(|(pid, p)| Some((pid.as_u32(), p.exe()?.to_owned()))).collect()
+}
+
+pub fn install_kind(exe_dir: &Path) -> InstallKind {
+    if exe_dir.join("anr/anr.ini").is_file() {
+        InstallKind::Standalone
+    } else if exe_dir.join("OptiScaler/anr_optiscaler_install.json").is_file() {
+        InstallKind::OptiScaler
+    } else if addon_record(exe_dir).is_some() {
+        InstallKind::OptiScalerAddon
+    } else {
+        InstallKind::None
+    }
+}
+
+impl Game {
+    /// Looks at a game folder. `None` when there is no `.exe` to install next to.
+    pub fn inspect(id: Option<String>, name: String, root: PathBuf, exe_dir: Option<PathBuf>, manual: bool) -> Option<Game> {
+        let found = scan(&root);
+        let exe_dir = exe_dir
+            .filter(|d| d.is_dir())
+            .or(found.shipping)
+            .or(found.biggest.map(|(_, dir)| dir))?;
+        Some(Game {
+            id: id.unwrap_or_else(|| format!("path:{}", exe_dir.display())),
+            name,
+            kind: install_kind(&exe_dir),
+            root,
+            exe_dir,
+            has_dlss: found.has_dlss,
+            anti_cheat: found.anti_cheat,
+            manual,
+            art: None,
+        })
+    }
+
+    pub fn layout(&self) -> Layout {
+        Layout::of(&self.exe_dir, self.kind)
+    }
+}
+
+/// `library_hero.jpg`, straight in the game's cache folder or one level down in newer clients.
+fn steam_art(steam: &Path, app_id: u32) -> Option<PathBuf> {
+    let cache = steam.join("appcache/librarycache");
+    let folder = cache.join(app_id.to_string());
+    let nested = fs::read_dir(&folder).into_iter().flatten().flatten().map(|e| e.path().join("library_hero.jpg"));
+    [folder.join("library_hero.jpg"), cache.join(format!("{app_id}_library_hero.jpg"))]
+        .into_iter()
+        .chain(nested)
+        .find(|path| path.is_file())
+}
+
+/// Steam games plus the folders the user added. A missing Steam is an empty list, not an error.
+pub fn discover(manual: &[(String, PathBuf, Option<PathBuf>)]) -> Vec<Game> {
+    let mut games = Vec::new();
+    let mut seen = HashSet::new();
+    for steam in steamlocate::locate_all().unwrap_or_default() {
+        let Ok(libraries) = steam.libraries() else { continue };
+        for library in libraries.flatten() {
+            for app in library.apps().flatten() {
+                let name = app.name.clone().unwrap_or_else(|| app.install_dir.clone());
+                if ["Proton ", "Steam Linux Runtime", "Steamworks Common"].iter().any(|p| name.starts_with(p)) {
+                    continue;
+                }
+                if !seen.insert(app.app_id) {
+                    continue;
+                }
+                let root = library.resolve_app_dir(&app);
+                let art = steam_art(steam.path(), app.app_id);
+                let game = Game::inspect(Some(format!("steam:{}", app.app_id)), name, root, None, false);
+                games.extend(game.map(|game| Game { art, ..game }));
+            }
+        }
+    }
+    for (name, root, exe_dir) in manual {
+        games.extend(Game::inspect(None, name.clone(), root.clone(), exe_dir.clone(), true));
+    }
+    games.sort_by_cached_key(|g| g.name.to_lowercase());
+    games
+}
+
+/// Where an install keeps its settings and logs.
+#[derive(Clone, Debug, Default)]
+pub struct Layout {
+    /// `anr.ini` (standalone) or `anr_sr.ini`.
+    pub sr: Option<PathBuf>,
+    /// `anr.ini` (standalone) or `nr_fg.ini`.
+    pub fg: Option<PathBuf>,
+    pub opti: Option<PathBuf>,
+    pub log_dirs: Vec<PathBuf>,
+}
+
+impl Layout {
+    pub fn of(exe_dir: &Path, kind: InstallKind) -> Layout {
+        let split = |base: PathBuf| Layout {
+            sr: Some(base.join("dlss/anr_sr.ini")),
+            fg: Some(base.join("dlssg/nr_fg.ini")),
+            opti: Some(exe_dir.join("OptiScaler.ini")),
+            log_dirs: vec![base.join("dlss"), base.join("dlssg")],
+        };
+        match kind {
+            InstallKind::None => Layout::default(),
+            InstallKind::Standalone => {
+                let ini = exe_dir.join("anr/anr.ini");
+                Layout { sr: Some(ini.clone()), fg: Some(ini), opti: None, log_dirs: vec![exe_dir.join("anr")] }
+            }
+            InstallKind::OptiScaler => split(exe_dir.join(ANR_DIR)),
+            InstallKind::OptiScalerAddon => match addon_record(exe_dir).and_then(|r| r.parent().map(Path::to_owned)) {
+                Some(base) => split(base),
+                None => Layout::default(),
+            },
+        }
+    }
+
+    pub fn path(&self, file: File) -> Option<&Path> {
+        match file {
+            File::Sr => self.sr.as_deref(),
+            File::Fg => self.fg.as_deref(),
+            File::Opti => self.opti.as_deref(),
+        }
+    }
+
+    /// ANR's own `.ini` files (one when standalone, two behind OptiScaler).
+    pub fn anr_inis(&self) -> Vec<&Path> {
+        let mut inis: Vec<&Path> = [&self.sr, &self.fg].into_iter().filter_map(|p| p.as_deref()).collect();
+        inis.dedup();
+        inis
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum File {
+    Sr,
+    Fg,
+    Opti,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    Features,
+    FrameGen,
+    Quality,
+    Recording,
+    Advanced,
+    OptiScaler,
+}
+
+impl Group {
+    pub const ALL: [Group; 6] =
+        [Self::Features, Self::FrameGen, Self::Quality, Self::Recording, Self::Advanced, Self::OptiScaler];
+
+    /// Locale key.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Features => "features",
+            Self::FrameGen => "framegen",
+            Self::Quality => "quality",
+            Self::Recording => "recording",
+            Self::Advanced => "advanced",
+            Self::OptiScaler => "optiscaler",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Control {
+    Toggle { on: &'static str, off: &'static str },
+    /// Frame generation behind OptiScaler is two keys, not one.
+    OptiFrameGen,
+    /// `(value, label)`; a label starting with `@` is a locale key.
+    Choice(&'static [(&'static str, &'static str)]),
+    Slider { min: f32, max: f32, step: f32 },
+    Folder,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Applies {
+    All,
+    Standalone,
+    OptiScaler,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Field {
+    pub id: &'static str,
+    pub group: Group,
+    pub applies: Applies,
+    pub files: &'static [File],
+    pub section: Option<&'static str>,
+    pub key: &'static str,
+    pub control: Control,
+}
+
+const ON_OFF: Control = Control::Toggle { on: "1", off: "0" };
+const SR: &[File] = &[File::Sr];
+const FG: &[File] = &[File::Fg];
+const BOTH: &[File] = &[File::Sr, File::Fg];
+const OPTI: &[File] = &[File::Opti];
+const APEX: (&str, &str) = ("Apex Neural Rendering", "Apex Neural Rendering");
+
+const fn field(id: &'static str, group: Group, files: &'static [File], key: &'static str, control: Control) -> Field {
+    Field { id, group, applies: Applies::All, files, section: None, key, control }
+}
+
+const fn opti(id: &'static str, section: &'static str, key: &'static str, control: Control) -> Field {
+    Field { id, group: Group::OptiScaler, applies: Applies::OptiScaler, files: OPTI, section: Some(section), key, control }
+}
+
+pub const FIELDS: &[Field] = &[
+    field("sr", Group::Features, SR, "sr", ON_OFF),
+    field("rr", Group::Features, SR, "rr", ON_OFF),
+    Field { applies: Applies::Standalone, ..field("fg", Group::Features, FG, "fg", ON_OFF) },
+    Field {
+        group: Group::Features,
+        ..opti("fg", "FrameGen", "FGNvngxReplacement", Control::OptiFrameGen)
+    },
+    field("max_generated", Group::FrameGen, FG, "max_generated", Control::Choice(&[
+        ("1", "2X"), ("2", "3X"), ("3", "4X"), ("4", "5X"), ("5", "6X"),
+    ])),
+    field("hud_input", Group::FrameGen, FG, "hud_input", Control::Choice(&[
+        ("auto", "@choice.auto"), ("backbuffer", "@choice.compat"),
+    ])),
+    field("scene_cut", Group::FrameGen, FG, "scene_cut", ON_OFF),
+    field("fallback", Group::Quality, SR, "fallback", Control::Choice(&[
+        ("nvidia", "DLSS"), ("none", "@choice.nothing"),
+    ])),
+    field("resample", Group::Quality, SR, "resample", ON_OFF),
+    field("capture_frames", Group::Recording, BOTH, "capture_frames", Control::Slider { min: 1., max: 60., step: 1. }),
+    field("record_dir", Group::Recording, BOTH, "record_dir", Control::Folder),
+    field("path", Group::Advanced, FG, "path", Control::Choice(&[
+        ("auto", "@choice.auto"), ("coopmat", "coopmat"), ("packed", "packed"), ("dp4a", "dp4a"),
+        ("portable", "portable"), ("portable-linalg", "portable-linalg"), ("portable-xmx", "portable-xmx"),
+        ("portable-xmx8", "portable-xmx8"),
+    ])),
+    field("nits_per_unit", Group::Advanced, FG, "nits_per_unit", Control::Slider { min: 40., max: 500., step: 10. }),
+    field("auto_dumps", Group::Advanced, BOTH, "auto_dumps", ON_OFF),
+    opti("dx12", "Upscalers", "Dx12Upscaler", Control::Choice(&[
+        ("auto", "@choice.auto"), APEX, ("dlss", "DLSS"), ("ffx", "FFX"), ("fsr22", "FSR 2.2"),
+        ("fsr21", "FSR 2.1"), ("xess", "XeSS"),
+    ])),
+    opti("dx11", "Upscalers", "Dx11Upscaler", Control::Choice(&[
+        ("auto", "@choice.auto"), ("fsr22", "fsr22"), ("fsr31", "fsr31"), ("xess", "xess"), ("xess_12", "xess_12"),
+        ("fsr21_12", "fsr21_12"), ("fsr22_12", "fsr22_12"), ("ffx_12", "ffx_12"), ("dlss", "DLSS"),
+    ])),
+    opti("vulkan", "Upscalers", "VulkanUpscaler", Control::Choice(&[
+        ("auto", "@choice.auto"), APEX, ("fsr21", "fsr21"), ("fsr22", "fsr22"), ("ffx", "ffx"), ("xess", "xess"),
+        ("fsr21_12", "fsr21_12"), ("ffx_12", "ffx_12"), ("dlss", "DLSS"),
+    ])),
+    opti("fg_input", "FrameGen", "FGInput", Control::Choice(&[
+        ("auto", "@choice.auto"), ("nofg", "nofg"), ("dlssg", "dlssg"), ("nvngxfg", "nvngxfg"), ("fsrfg", "fsrfg"),
+        ("upscaler", "upscaler"), ("fsrfg30", "fsrfg30"), ("xefg", "xefg"),
+    ])),
+    opti("fg_output", "FrameGen", "FGOutput", Control::Choice(&[
+        ("auto", "@choice.auto"), ("nofg", "nofg"), ("fsrfg", "fsrfg"), ("xefg", "xefg"), ("dlssg", "dlssg"),
+        ("flipmeter", "flipmeter"),
+    ])),
+    opti("fg_replacement", "FrameGen", "FGNvngxReplacement", Control::Choice(&[
+        ("auto", "@choice.auto"), ("None", "@choice.nothing"), APEX, ("Nukems", "Nukems"), ("Arturs", "Arturs"),
+        ("FFX", "FFX"), ("Combo", "Combo"),
+    ])),
+    opti("fps_limit", "Framerate", "FramerateLimit", Control::Slider { min: 0., max: 360., step: 1. }),
+    opti("sharpness_override", "Sharpness", "OverrideSharpness", Control::Toggle { on: "true", off: "false" }),
+    opti("sharpness", "Sharpness", "Sharpness", Control::Slider { min: 0., max: 1., step: 0.05 }),
+];
+
+impl Field {
+    pub fn applies_to(&self, kind: InstallKind) -> bool {
+        match self.applies {
+            Applies::All => kind != InstallKind::None,
+            Applies::Standalone => kind == InstallKind::Standalone,
+            Applies::OptiScaler => kind.is_optiscaler(),
+        }
+    }
+
+    /// The raw value in the first file that has the key.
+    pub fn read(&self, layout: &Layout) -> Option<String> {
+        self.files.iter().find_map(|&file| {
+            let ini = IniFile::load(layout.path(file)?).ok()?;
+            ini.get(self.section, self.key).map(str::to_owned)
+        })
+    }
+
+    /// Writes a value the UI chose. Errors carry the file that could not be written.
+    pub fn write(&self, layout: &Layout, value: &str) -> Result<(), (PathBuf, io::Error)> {
+        let apex = APEX.0;
+        let changes: Vec<(Option<&str>, &str, &str)> = match self.control {
+            Control::OptiFrameGen if value == apex => {
+                vec![(self.section, "FGInput", "nvngxfg"), (self.section, self.key, apex)]
+            }
+            // 0 means "no limit", which OptiScaler spells `auto`.
+            _ if self.id == "fps_limit" && value == "0" => vec![(self.section, self.key, "auto")],
+            _ => vec![(self.section, self.key, value)],
+        };
+        let mut done: Vec<&Path> = Vec::new();
+        for &file in self.files {
+            let Some(path) = layout.path(file) else { continue };
+            if done.contains(&path) {
+                continue;
+            }
+            IniFile::update(path, &changes).map_err(|e| (path.to_owned(), e))?;
+            done.push(path);
+        }
+        Ok(())
+    }
+}
+
+pub fn fields(kind: InstallKind) -> impl Iterator<Item = &'static Field> {
+    FIELDS.iter().filter(move |f| f.applies_to(kind))
+}

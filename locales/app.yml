@@ -1,0 +1,574 @@
+_version: 2
+app.name:
+  en: "ANR Companion"
+  pt-BR: "ANR Companion"
+nav.games:
+  en: "Games"
+  pt-BR: "Jogos"
+nav.overlay:
+  en: "Overlay"
+  pt-BR: "Overlay"
+nav.shortcuts:
+  en: "Shortcuts"
+  pt-BR: "Atalhos"
+nav.preferences:
+  en: "Settings"
+  pt-BR: "Preferências"
+games.library:
+  en: "Library"
+  pt-BR: "Biblioteca"
+games.no_match:
+  en: "No games match your search."
+  pt-BR: "Nenhum jogo corresponde à busca."
+games.search:
+  en: "Search games"
+  pt-BR: "Buscar jogo"
+games.running:
+  en: "Running now"
+  pt-BR: "Rodando agora"
+games.with_anr:
+  en: "With ANR"
+  pt-BR: "Com ANR"
+games.compatible:
+  en: "Compatible"
+  pt-BR: "Compatíveis"
+games.other:
+  en: "Others"
+  pt-BR: "Outros"
+games.add:
+  en: "Add game"
+  pt-BR: "Adicionar jogo"
+games.empty:
+  en: "No games found. Use “Add game” to pick its folder."
+  pt-BR: "Nenhum jogo encontrado. Use “Adicionar jogo” para escolher a pasta."
+games.no_exe:
+  en: "There is no .exe in that folder."
+  pt-BR: "Não há nenhum .exe nessa pasta."
+games.pick:
+  en: "Pick a game from the list."
+  pt-BR: "Escolha um jogo na lista."
+game.no_anr:
+  en: "ANR is not in this game yet. It sharpens the image and generates extra frames."
+  pt-BR: "O ANR ainda não está neste jogo. Ele melhora a imagem e gera quadros extras."
+game.no_dlss:
+  en: "This game does not seem to have DLSS; ANR may not work in it."
+  pt-BR: "Este jogo parece não ter DLSS; o ANR pode não funcionar nele."
+game.install:
+  en: "Install ANR"
+  pt-BR: "Instalar ANR"
+game.uninstall:
+  en: "Uninstall ANR"
+  pt-BR: "Desinstalar ANR"
+game.open_folder:
+  en: "Open folder"
+  pt-BR: "Abrir pasta"
+game.open_log:
+  en: "Open latest log"
+  pt-BR: "Abrir último log"
+game.no_log:
+  en: "This game has no log yet."
+  pt-BR: "Ainda não há log deste jogo."
+game.overlay_here:
+  en: "Overlay in this game"
+  pt-BR: "Overlay neste jogo"
+game.restart:
+  en: "Changes saved. Restart the game to apply them."
+  pt-BR: "Mudanças salvas. Reinicie o jogo para aplicar."
+game.open_opti:
+  en: "Open OptiScaler.ini"
+  pt-BR: "Abrir OptiScaler.ini"
+game.running:
+  en: "Running"
+  pt-BR: "Rodando"
+game.ready:
+  en: "Ready"
+  pt-BR: "Pronto"
+game.not_installed:
+  en: "No ANR"
+  pt-BR: "Sem ANR"
+kind.none:
+  en: "No ANR"
+  pt-BR: "Sem ANR"
+kind.standalone:
+  en: "ANR for NVIDIA"
+  pt-BR: "ANR para NVIDIA"
+kind.optiscaler:
+  en: "ANR with OptiScaler"
+  pt-BR: "ANR com OptiScaler"
+kind.addon:
+  en: "ANR in your OptiScaler"
+  pt-BR: "ANR no seu OptiScaler"
+group.features:
+  en: "Features"
+  pt-BR: "Recursos"
+group.framegen:
+  en: "Frame Generation"
+  pt-BR: "Frame Generation"
+group.quality:
+  en: "Quality"
+  pt-BR: "Qualidade"
+group.recording:
+  en: "Recording"
+  pt-BR: "Gravação"
+group.advanced:
+  en: "Advanced"
+  pt-BR: "Avançado"
+group.optiscaler:
+  en: "OptiScaler"
+  pt-BR: "OptiScaler"
+field.sr.label:
+  en: "Super Resolution"
+  pt-BR: "Super Resolution"
+field.sr.help:
+  en: "Renders smaller and upscales with ANR's model."
+  pt-BR: "Renderiza menor e amplia com o modelo do ANR."
+field.rr.label:
+  en: "Ray Reconstruction"
+  pt-BR: "Ray Reconstruction"
+field.rr.help:
+  en: "Cleans up ray tracing noise."
+  pt-BR: "Limpa o ruído do ray tracing."
+field.fg.label:
+  en: "Frame Generation"
+  pt-BR: "Frame Generation"
+field.fg.help:
+  en: "Creates frames between the game's for smoother motion."
+  pt-BR: "Cria quadros entre os do jogo para dar mais fluidez."
+field.max_generated.label:
+  en: "Multiplier limit"
+  pt-BR: "Limite do multiplicador"
+field.max_generated.help:
+  en: "The most the game can ask for."
+  pt-BR: "O máximo que o jogo pode pedir."
+field.hud_input.label:
+  en: "Game HUD"
+  pt-BR: "HUD do jogo"
+field.hud_input.help:
+  en: "Use Compatibility if in-game markers disappear."
+  pt-BR: "Use Compatibilidade se marcadores do jogo sumirem."
+field.scene_cut.label:
+  en: "Skip scene cuts"
+  pt-BR: "Não gerar em corte de cena"
+field.scene_cut.help:
+  en: "Avoids smears when the camera jumps."
+  pt-BR: "Evita borrões quando a câmera muda de repente."
+field.fallback.label:
+  en: "If ANR cannot run"
+  pt-BR: "Se o ANR não puder rodar"
+field.fallback.help:
+  en: "What the game uses instead."
+  pt-BR: "O que o jogo usa no lugar."
+field.resample.label:
+  en: "Adapt unsupported resolutions"
+  pt-BR: "Adaptar resolução sem modelo próprio"
+field.resample.help:
+  en: "Runs ANR at sizes without a model, at lower quality."
+  pt-BR: "Roda o ANR em resoluções sem modelo, com menos qualidade."
+field.capture_frames.label:
+  en: "Frames per capture"
+  pt-BR: "Quadros por captura"
+field.capture_frames.help:
+  en: "How many frames the capture key saves."
+  pt-BR: "Quantos quadros a tecla de captura salva."
+field.record_dir.label:
+  en: "Recordings folder"
+  pt-BR: "Pasta das gravações"
+field.record_dir.help:
+  en: "Empty uses the default folder."
+  pt-BR: "Vazio usa a pasta padrão."
+field.path.label:
+  en: "Execution path"
+  pt-BR: "Caminho de execução"
+field.path.help:
+  en: "Leave on Automatic unless something breaks."
+  pt-BR: "Deixe em Automático, a não ser que dê problema."
+field.nits_per_unit.label:
+  en: "HDR reference brightness (nits)"
+  pt-BR: "Brilho de referência HDR (nits)"
+field.nits_per_unit.help:
+  en: "Only affects HDR10 games."
+  pt-BR: "Só afeta jogos em HDR10."
+field.auto_dumps.label:
+  en: "Save crash reports"
+  pt-BR: "Salvar relatório de falhas"
+field.auto_dumps.help:
+  en: "Keeps details on your PC when something hangs."
+  pt-BR: "Guarda detalhes no seu PC quando algo trava."
+field.dx12.label:
+  en: "DX12 upscaler"
+  pt-BR: "Upscaler DX12"
+field.dx12.help:
+  en: "What upscales DirectX 12 games."
+  pt-BR: "Quem amplia a imagem em jogos DirectX 12."
+field.dx11.label:
+  en: "DX11 upscaler"
+  pt-BR: "Upscaler DX11"
+field.dx11.help:
+  en: "What upscales DirectX 11 games."
+  pt-BR: "Quem amplia a imagem em jogos DirectX 11."
+field.vulkan.label:
+  en: "Vulkan upscaler"
+  pt-BR: "Upscaler Vulkan"
+field.vulkan.help:
+  en: "What upscales Vulkan games."
+  pt-BR: "Quem amplia a imagem em jogos Vulkan."
+field.fg_input.label:
+  en: "Frame Generation input"
+  pt-BR: "Origem do Frame Generation"
+field.fg_input.help:
+  en: "Where OptiScaler takes the game's data from."
+  pt-BR: "De onde o OptiScaler pega os dados do jogo."
+field.fg_output.label:
+  en: "Frame Generation output"
+  pt-BR: "Saída do Frame Generation"
+field.fg_output.help:
+  en: "What presents the frames."
+  pt-BR: "Quem entrega os quadros na tela."
+field.fg_replacement.label:
+  en: "DLSS-G replacement"
+  pt-BR: "Substituto do DLSS-G"
+field.fg_replacement.help:
+  en: "What generates frames instead of DLSS-G."
+  pt-BR: "Quem gera os quadros no lugar do DLSS-G."
+field.fps_limit.label:
+  en: "FPS limit"
+  pt-BR: "Limite de FPS"
+field.fps_limit.help:
+  en: "0 = no limit."
+  pt-BR: "0 = sem limite."
+field.sharpness_override.label:
+  en: "Override sharpness"
+  pt-BR: "Forçar nitidez"
+field.sharpness_override.help:
+  en: "Ignores the sharpness the game asks for."
+  pt-BR: "Ignora a nitidez pedida pelo jogo."
+field.sharpness.label:
+  en: "Sharpness"
+  pt-BR: "Nitidez"
+field.sharpness.help:
+  en: "Applies when sharpness is overridden."
+  pt-BR: "Vale quando a nitidez é forçada."
+choice.auto:
+  en: "Automatic"
+  pt-BR: "Automático"
+choice.compat:
+  en: "Compatibility"
+  pt-BR: "Compatibilidade"
+choice.nothing:
+  en: "Nothing"
+  pt-BR: "Nada"
+choice.default:
+  en: "Default"
+  pt-BR: "Padrão"
+choice.folder:
+  en: "Choose…"
+  pt-BR: "Escolher…"
+choice.clear:
+  en: "Clear"
+  pt-BR: "Limpar"
+metric.fps:
+  en: "Estimated FPS"
+  pt-BR: "FPS estimado"
+metric.fps_real:
+  en: "Real FPS"
+  pt-BR: "FPS real"
+metric.low:
+  en: "1% low"
+  pt-BR: "1% low"
+metric.cost:
+  en: "ANR cost"
+  pt-BR: "Custo ANR"
+metric.multiplier:
+  en: "Multiplier"
+  pt-BR: "Multiplicador"
+metric.resolution:
+  en: "Resolution"
+  pt-BR: "Resolução"
+metric.from:
+  en: "From %{height}p"
+  pt-BR: "De %{height}p"
+metric.frame_time:
+  en: "Frame time (ms)"
+  pt-BR: "Tempo de quadro (ms)"
+metric.sample:
+  en: "Sample data"
+  pt-BR: "Dados de exemplo"
+hud.waiting:
+  en: "Waiting for ANR data"
+  pt-BR: "Aguardando dados do ANR"
+hud.inactive:
+  en: "ANR inactive"
+  pt-BR: "ANR inativo"
+hud.rec:
+  en: "REC"
+  pt-BR: "REC"
+warning.inactive:
+  en: "ANR is not running: %{reason}"
+  pt-BR: "O ANR não está rodando: %{reason}"
+overlay.title:
+  en: "Overlay"
+  pt-BR: "Overlay"
+overlay.style:
+  en: "Style"
+  pt-BR: "Formato"
+overlay.pill:
+  en: "Pill"
+  pt-BR: "Pílula"
+overlay.card:
+  en: "Card"
+  pt-BR: "Cartão"
+overlay.position:
+  en: "Position"
+  pt-BR: "Posição"
+overlay.scale:
+  en: "Size"
+  pt-BR: "Tamanho"
+overlay.opacity:
+  en: "Opacity"
+  pt-BR: "Opacidade"
+overlay.accent:
+  en: "Accent colour"
+  pt-BR: "Cor de destaque"
+overlay.metrics:
+  en: "Metrics"
+  pt-BR: "Métricas"
+overlay.chart:
+  en: "Line chart"
+  pt-BR: "Gráfico de linha"
+overlay.note:
+  en: "Run the game in borderless window so the overlay shows."
+  pt-BR: "Use o jogo em janela sem borda para o overlay aparecer."
+accent.white:
+  en: "White"
+  pt-BR: "Branco"
+accent.yellow:
+  en: "Yellow"
+  pt-BR: "Amarelo"
+accent.orange:
+  en: "Orange"
+  pt-BR: "Laranja"
+accent.purple:
+  en: "Purple"
+  pt-BR: "Roxo"
+accent.blue:
+  en: "Blue"
+  pt-BR: "Azul"
+accent.green:
+  en: "Green"
+  pt-BR: "Verde"
+position.top_left:
+  en: "Top left"
+  pt-BR: "Em cima, à esquerda"
+position.top_center:
+  en: "Top centre"
+  pt-BR: "Em cima, no centro"
+position.top_right:
+  en: "Top right"
+  pt-BR: "Em cima, à direita"
+position.middle_left:
+  en: "Middle left"
+  pt-BR: "No meio, à esquerda"
+position.middle_right:
+  en: "Middle right"
+  pt-BR: "No meio, à direita"
+position.bottom_left:
+  en: "Bottom left"
+  pt-BR: "Embaixo, à esquerda"
+position.bottom_center:
+  en: "Bottom centre"
+  pt-BR: "Embaixo, no centro"
+position.bottom_right:
+  en: "Bottom right"
+  pt-BR: "Embaixo, à direita"
+shortcuts.title:
+  en: "Shortcuts"
+  pt-BR: "Atalhos"
+shortcuts.help:
+  en: "Click a field and press the key. Esc cancels, Backspace clears."
+  pt-BR: "Clique no campo e pressione a tecla. Esc cancela, Backspace limpa."
+shortcuts.press:
+  en: "Press a key…"
+  pt-BR: "Pressione uma tecla…"
+shortcuts.none:
+  en: "None"
+  pt-BR: "Nenhum"
+shortcuts.conflict:
+  en: "%{key} is already used by %{action}"
+  pt-BR: "%{key} já é usado por %{action}"
+shortcuts.taken:
+  en: "Another program already uses this key"
+  pt-BR: "Outro programa já usa esta tecla"
+action.toggle_hud:
+  en: "Show or hide overlay"
+  pt-BR: "Mostrar ou esconder overlay"
+action.open_menu:
+  en: "Open menu"
+  pt-BR: "Abrir menu"
+action.record:
+  en: "Record"
+  pt-BR: "Gravar"
+action.capture:
+  en: "Capture frames"
+  pt-BR: "Capturar quadros"
+action.compare:
+  en: "Compare ANR × DLSS live"
+  pt-BR: "Comparar ANR × DLSS ao vivo"
+action.opti_menu:
+  en: "OptiScaler menu"
+  pt-BR: "Menu do OptiScaler"
+preferences.title:
+  en: "Settings"
+  pt-BR: "Preferências"
+preferences.language:
+  en: "Language"
+  pt-BR: "Idioma"
+preferences.system:
+  en: "System"
+  pt-BR: "Do sistema"
+preferences.autostart:
+  en: "Start with Windows"
+  pt-BR: "Iniciar com o Windows"
+preferences.autostart_help:
+  en: "Opens straight to the tray."
+  pt-BR: "Abre direto na bandeja."
+preferences.version:
+  en: "Latest ANR version"
+  pt-BR: "Versão do ANR disponível"
+preferences.checking:
+  en: "Checking…"
+  pt-BR: "Verificando…"
+preferences.offline:
+  en: "Offline"
+  pt-BR: "Sem conexão"
+preferences.recordings:
+  en: "Open recordings"
+  pt-BR: "Abrir gravações"
+preferences.open:
+  en: "Open"
+  pt-BR: "Abrir"
+preferences.auto_update:
+  en: "Update ANR automatically"
+  pt-BR: "Atualizar o ANR automaticamente"
+preferences.auto_update_help:
+  en: "Only while the game is closed. Your settings stay."
+  pt-BR: "Só com o jogo fechado. Suas configurações ficam."
+update.available:
+  en: "ANR %{version} is available."
+  pt-BR: "O ANR %{version} está disponível."
+update.go:
+  en: "Update"
+  pt-BR: "Atualizar"
+update.after:
+  en: "ANR %{version} will be installed when the game closes."
+  pt-BR: "O ANR %{version} será instalado quando o jogo fechar."
+update.close:
+  en: "ANR %{version} is available. Close the game to update."
+  pt-BR: "O ANR %{version} está disponível. Feche o jogo para atualizar."
+update.downloading:
+  en: "Downloading ANR %{version}… %{percent}%"
+  pt-BR: "Baixando o ANR %{version}… %{percent}%"
+update.running:
+  en: "Installing ANR %{version}…"
+  pt-BR: "Instalando o ANR %{version}…"
+update.failed:
+  en: "Could not update ANR in %{game}: %{error}"
+  pt-BR: "Não foi possível atualizar o ANR em %{game}: %{error}"
+update.not_restored:
+  en: "%{error}\nThe previous files could not all be put back (%{lost}). A copy is in %{copy}"
+  pt-BR: "%{error}\nNem todos os arquivos anteriores voltaram (%{lost}). Há uma cópia em %{copy}"
+install.title:
+  en: "Install ANR into %{game}"
+  pt-BR: "Instalar ANR em %{game}"
+install.gpu:
+  en: "What is your graphics card?"
+  pt-BR: "Qual é a sua placa de vídeo?"
+install.nvidia:
+  en: "NVIDIA RTX or GTX 16"
+  pt-BR: "NVIDIA RTX ou GTX 16"
+install.nvidia_help:
+  en: "Just ANR, nothing else."
+  pt-BR: "Só o ANR, sem nada a mais."
+install.amd:
+  en: "AMD or Intel"
+  pt-BR: "AMD ou Intel"
+install.amd_help:
+  en: "ANR together with OptiScaler."
+  pt-BR: "ANR junto com o OptiScaler."
+install.addon:
+  en: "Add to your OptiScaler"
+  pt-BR: "Somar ao seu OptiScaler"
+install.addon_help:
+  en: "This game already has OptiScaler; only ANR is added."
+  pt-BR: "Este jogo já tem OptiScaler; só o ANR é adicionado."
+install.folder:
+  en: "Folder of the game's .exe"
+  pt-BR: "Pasta do .exe do jogo"
+install.change:
+  en: "Change"
+  pt-BR: "Alterar"
+install.offline:
+  en: "Use only in single-player or offline games."
+  pt-BR: "Use apenas em jogos single-player ou offline."
+install.anticheat:
+  en: "I understand that using it online can get me banned"
+  pt-BR: "Entendo que usar online pode causar banimento"
+install.go:
+  en: "Install"
+  pt-BR: "Instalar"
+install.cancel:
+  en: "Cancel"
+  pt-BR: "Cancelar"
+install.downloading:
+  en: "Downloading… %{percent}%"
+  pt-BR: "Baixando… %{percent}%"
+install.running:
+  en: "Installing…"
+  pt-BR: "Instalando…"
+install.done:
+  en: "ANR installed."
+  pt-BR: "ANR instalado."
+install.bad_hash:
+  en: "The download does not match the original. Try again."
+  pt-BR: "O download não confere com o original. Tente de novo."
+uninstall.title:
+  en: "Uninstall ANR from %{game}"
+  pt-BR: "Desinstalar ANR de %{game}"
+uninstall.body:
+  en: "Removes ANR and its settings from this game. The original files come back."
+  pt-BR: "Remove o ANR e as configurações dele neste jogo. Os arquivos originais voltam."
+uninstall.go:
+  en: "Uninstall"
+  pt-BR: "Desinstalar"
+uninstall.running:
+  en: "Uninstalling…"
+  pt-BR: "Desinstalando…"
+uninstall.done:
+  en: "ANR removed."
+  pt-BR: "ANR removido."
+error.save:
+  en: "Could not save %{path}: %{error}"
+  pt-BR: "Não foi possível salvar %{path}: %{error}"
+error.permission:
+  en: "No permission to write in this folder. Run ANR Companion as administrator."
+  pt-BR: "Sem permissão para gravar nesta pasta. Abra o ANR Companion como administrador."
+error.config:
+  en: "The settings file was invalid and was kept as config.invalid.toml."
+  pt-BR: "O arquivo de configuração estava inválido e foi guardado como config.invalid.toml."
+tray.open:
+  en: "Open"
+  pt-BR: "Abrir"
+tray.overlay:
+  en: "Overlay"
+  pt-BR: "Overlay"
+tray.quit:
+  en: "Quit"
+  pt-BR: "Sair"
+tray.notice:
+  en: "ANR Companion keeps running in the tray."
+  pt-BR: "O ANR Companion continua na bandeja."
+ok:
+  en: "OK"
+  pt-BR: "OK"
+close:
+  en: "Close"
+  pt-BR: "Fechar"

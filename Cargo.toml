@@ -1,0 +1,61 @@
+[package]
+name = "anr-companion"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+anyhow = "1"
+dirs = "7"
+gpui = "=0.3.0"
+gpui-base = "=1.2.0"
+gpui-component = "=1.2.0"
+gpui-kit-assets = "=1.2.0"
+gpui_platform = "=0.3.0"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+log = { version = "0.4", features = ["std"] }
+regex = "1"
+rust-i18n = "4.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+steamlocate = "2.1"
+sys-locale = "0.3"
+sysinfo = "0.40"
+toml = "1"
+ureq = "3"
+zip = "9"
+
+[target.'cfg(windows)'.dependencies]
+global-hotkey = "0.11"
+raw-window-handle = "0.6"
+tray-icon = "0.29"
+windows = { version = "0.62", features = [
+    "Graphics_Capture",
+    "Graphics_DirectX_Direct3D11",
+    "Security_Authorization_AppCapabilityAccess",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+gpui = { version = "=0.3.0", features = ["test-support"] }
+gpui_platform = { version = "=0.3.0", features = ["test-support"] }
+gpui_renderer_wgpu = { version = "=0.3.0", features = ["test-support"] }
+
+# The only profile in use, for tests and for the .exe: each extra one costs gigabytes in target/.
+[profile.dev-fast]
+inherits = "release"
+strip = true
+lto = "off"
