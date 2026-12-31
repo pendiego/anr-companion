@@ -1,0 +1,41 @@
+<template>
+  <style>
+    @font-face { font-family: "Inter Film"; src: url("assets/fonts/Inter-SemiBold.ttf"); font-weight: 600; }
+    @font-face { font-family: "Inter Film"; src: url("assets/fonts/Inter-Medium.ttf"); font-weight: 500; }
+    #root { position: absolute; inset: 0; overflow: hidden; font-family: "Inter Film"; font-weight: 600; letter-spacing: -0.04em; line-height: 1; }
+    .full { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
+    .w { display: inline-block; white-space: pre; }
+    .sub { font-weight: 500; letter-spacing: -0.02em; }
+    #root { background: #14203f; color: #fff; }
+    .line { position: absolute; left: 96px; bottom: 92px; }
+    .line h1 { font-size: 140px; font-weight: 600; margin: 0; }
+    .line .sub { font-size: 44px; margin-top: 26px; }
+    #hook-b h1 { font-size: 126px; }
+    #hook-b { opacity: 0; }
+  </style>
+  <div id="root" data-composition-id="hook" data-width="1920" data-height="1080">
+
+    <video id="hook-game" class="clip full" data-start="0" data-duration="4" data-track-index="0" src="assets/video/hook.mp4" muted playsinline></video>
+    <div id="hook-a" class="line">
+      <h1>This is 60 FPS</h1>
+      <p class="sub">Simulated game, real speed</p>
+    </div>
+    <div id="hook-b" class="line">
+      <h1><span class="row"><span class="w">Slow </span><span class="w">it </span><span class="w">down,</span></span><br /><span class="row"><span class="w">and </span><span class="w">it </span><span class="w">skips</span></span></h1>
+      <p class="sub"><span class="w">Same </span><span class="w">game, </span><span class="w">¼ </span><span class="w">speed</span></p>
+    </div>
+  </div>
+  <script>
+    (() => {
+      const tl = gsap.timeline({ paused: true });
+      // Words sharpen in place, one after the other, and leave together.
+      const say = (sel, at) => tl.fromTo(sel + " .w", { opacity: 0, filter: "blur(10px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.2, stagger: 0.06, ease: "power2.out" }, at);
+      const hush = (sel, at) => tl.to(sel, { opacity: 0, filter: "blur(10px)", duration: 0.14, ease: "power2.in" }, at);
+
+      hush("#hook-a", 1.78);
+      tl.set("#hook-b", { opacity: 1 }, 1.98);
+      say("#hook-b", 2.0);
+      window.__timelines["hook"] = tl;
+    })();
+  </script>
+</template>

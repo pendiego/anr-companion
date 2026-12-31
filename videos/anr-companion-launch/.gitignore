@@ -1,0 +1,10 @@
+# Rebuilt by footage/pc.sh
+assets/video/
+assets/frames/
+renders/
+snapshots/
+look/
+.hyperframes/
+node_modules/
+# Stock music: allowed in the film, not to be shared as a file. Source in REVIEW.md
+assets/audio/winter-breeze.mp3
