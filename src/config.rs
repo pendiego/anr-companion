@@ -156,6 +156,12 @@ pub struct GameConfig {
     /// ANR's library was seen loaded in it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub loads: bool,
+    /// The Wine prefix it was seen running in, on Linux.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<PathBuf>,
+    /// The library this app told that prefix to prefer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dll_override: Option<String>,
     /// Names OptiScaler tried here that the game never loaded.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<String>,
@@ -171,6 +177,8 @@ impl Default for GameConfig {
             modern_api: None,
             exe_dir: None,
             loads: false,
+            prefix: None,
+            dll_override: None,
             refused: Vec::new(),
             saved: Saved::new(),
         }
@@ -186,6 +194,8 @@ pub struct Config {
     pub auto_update: bool,
     /// Update the app itself.
     pub auto_update_app: bool,
+    /// Send errors to the developer. Only the user turns it on.
+    pub send_errors: bool,
     pub tray_notice_shown: bool,
     /// The tour was seen. A settings file from before there was one belongs to somebody who knows the app.
     #[serde(default = "seen")]
@@ -206,6 +216,7 @@ impl Default for Config {
             start_with_windows: false,
             auto_update: true,
             auto_update_app: true,
+            send_errors: false,
             tray_notice_shown: false,
             onboarded: false,
             seen_version: crate::selfupdate::VERSION.into(),

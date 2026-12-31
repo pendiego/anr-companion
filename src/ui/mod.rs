@@ -323,7 +323,10 @@ impl Menu {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.onboarding.is_some() {
-            self.onboarding_key(event, window, cx);
+            // An open dialog has the keys: Escape closes it, not the tour.
+            if !window.has_active_dialog(cx) {
+                self.onboarding_key(event, window, cx);
+            }
         } else if self.capturing.is_some() {
             self.capture(&event.keystroke, cx);
             cx.stop_propagation();

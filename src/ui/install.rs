@@ -28,7 +28,7 @@ use super::{
 };
 use crate::{
     game::{self, InstallKind},
-    install::{self, Package, Plan},
+    install::{self, Error, Package, Plan},
     state::AppState,
     theme,
 };
@@ -136,6 +136,9 @@ impl Form {
                     window.push_notification(Notification::success(t!(done).into_owned()), cx);
                 }
                 Err(error) => {
+                    if !matches!(error, Error::Busy) {
+                        log::error!("{}: {error}", if form.uninstall { "uninstall" } else { "install" });
+                    }
                     form.status = Status::Failed(error.to_string().into());
                     // It may have stopped halfway.
                     let id = form.game.clone();

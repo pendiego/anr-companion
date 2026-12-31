@@ -1,9 +1,9 @@
 //! The games page: the list on the left, one game's settings on the right.
 
-use std::{path::Path, rc::Rc, sync::atomic::Ordering, time::SystemTime};
+use std::{path::Path, process::Command, rc::Rc, sync::atomic::Ordering, time::SystemTime};
 
 use gpui::{
-    AnyElement, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
+    AnyElement, AppContext as _, ClipboardItem, Context, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
     prelude::FluentBuilder as _, px, size,
 };
@@ -30,6 +30,42 @@ use crate::{
 };
 
 const APEX: &str = "Apex Neural Rendering";
+
+/// Starts a game that is not on Steam. Linux needs something that runs Windows programs. `Err` is a locale key.
+fn start(exe: &Path, dir: &Path, prefix: Option<&Path>, dll: Option<&str>) -> Result<(), &'static str> {
+    let mut command = if cfg!(target_os = "linux") {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let installed = |name: &&str| std::env::split_paths(&path).any(|folder| folder.join(name).is_file());
+        let runner = ["umu-run", "wine"].into_iter().find(installed).ok_or("game.no_runner")?;
+        let mut command = Command::new(runner);
+        command.arg(exe);
+        if runner == "umu-run" {
+            command.env("GAMEID", "umu-default");
+        }
+        if let Some(prefix) = prefix {
+            command.env("WINEPREFIX", prefix);
+        }
+        if let Some(dll) = dll {
+            command.env("WINEDLLOVERRIDES", format!("{dll}=n,b"));
+        }
+        command
+    } else {
+        Command::new(exe)
+    };
+    command.current_dir(dir).spawn().map(drop).map_err(|_| "game.launch_failed")
+}
+
+/// ANR reads its folders as Windows does, and Wine shows the whole Linux disk as `Z:`.
+fn windows_path(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(target_os = "linux") { format!("Z:{}", path.replace('/', "\\")) } else { path.into_owned() }
+}
+
+/// The library an install comes through, as Wine names it.
+fn override_name(game: &Game) -> Option<String> {
+    let name = game::entry(&game.exe_dir, game.kind)?.to_ascii_lowercase();
+    Some(name.strip_suffix(".dll").map_or_else(|| name.clone(), str::to_owned))
+}
 
 fn label(value: &str) -> SharedString {
     value.strip_prefix('@').map_or_else(|| value.to_owned(), |key| t!(key).into_owned()).into()
@@ -329,7 +365,11 @@ impl Menu {
             .then(|| state.driver.clashes.join(" + "))
             .filter(|clashes| !clashes.is_empty())
             .zip(state.card.as_ref())
-            .map(|(clashes, card)| t!("driver.clash", what = clashes, app = card.software()).into_owned());
+            .map(|(clashes, card)| {
+                // Linux has no settings program: what clashes there is a launch option.
+                let key = if cfg!(target_os = "linux") { "driver.clash_linux" } else { "driver.clash" };
+                t!(key, what = clashes, app = card.software()).into_owned()
+            });
 
         let status = if running {
             "game.running"
@@ -357,6 +397,8 @@ impl Menu {
             .when(!running, |d| {
                 let steam = game.id.strip_prefix("steam:").and_then(|id| id.parse::<u32>().ok());
                 let dir = game.exe_dir.clone();
+                let prefix = state.config.games.get(&game.id).and_then(|g| g.prefix.clone());
+                let dll = override_name(game);
                 d.child(widgets::plate("play", true, 40., cx, |button| {
                     button.icon(IconName::Play).label(t!("game.play").into_owned())
                         .on_click(cx.listener(move |menu, _, _, cx| {
@@ -364,12 +406,12 @@ impl Menu {
                                 cx.open_url(&format!("steam://rungameid/{id}"));
                                 return;
                             }
-                            let started = game::launch_exe(&dir).is_some_and(|exe| {
-                                std::process::Command::new(exe).current_dir(&dir).spawn().is_ok()
-                            });
-                            if !started {
+                            let started = game::launch_exe(&dir)
+                                .ok_or("game.launch_failed")
+                                .and_then(|exe| start(&exe, &dir, prefix.as_deref(), dll.as_deref()));
+                            if let Err(why) = started {
                                 menu.state.update(cx, |state, cx| {
-                                    state.notices.push(t!("game.launch_failed").into_owned());
+                                    state.notices.push(t!(why).into_owned());
                                     cx.notify();
                                 });
                             }
@@ -495,6 +537,31 @@ impl Menu {
                         .child(material::well().h(px(if self.over_game { 112. } else { 88. })).w_full().p(px(8.)).child(hud::chart(m, accent))),
                 );
             }
+        }
+
+        // A Steam game never started has no Wine prefix for the app to write to yet.
+        if cfg!(target_os = "linux")
+            && installed
+            && let Some(dll) = override_name(game)
+            && crate::wine::prefix(game, self.state.read(cx).config.games.get(&game.id).and_then(|g| g.prefix.as_deref()))
+                .is_none()
+        {
+            let options = format!("WINEDLLOVERRIDES=\"{dll}=n,b\" %command%");
+            let copy = ClipboardItem::new_string(options.clone());
+            body = body.child(
+                widgets::card()
+                    .flex_none()
+                    .gap(px(12.))
+                    .items_start()
+                    .child(widgets::caption(t!("launch.help").into_owned()))
+                    .child(options)
+                    .child(widgets::plate("copy-launch", false, 36., cx, |button| {
+                        button
+                            .icon(IconName::Copy)
+                            .label(t!("launch.copy").into_owned())
+                            .on_click(move |_, _, cx| cx.write_to_clipboard(copy.clone()))
+                    })),
+            );
         }
 
         if installed {
@@ -788,7 +855,8 @@ impl Menu {
                 let path = value.filter(|v| !v.is_empty());
                 let shown = path.clone().map_or_else(
                     || t!("choice.default").into_owned(),
-                    |p| Path::new(&p).file_name().map_or_else(|| p.clone(), |n| n.to_string_lossy().into_owned()),
+                    // Windows spelling, also on Linux.
+                    |p| Some(crate::compat::file_name(&p)).filter(|n| !n.is_empty()).unwrap_or(&p).to_owned(),
                 );
                 let id2 = id.clone();
                 div()
@@ -801,7 +869,7 @@ impl Menu {
                             button.label(t!("choice.folder").into_owned()).on_click(cx.listener(move |menu, _, _, cx| {
                                 let id = id.clone();
                                 menu.pick_folder(
-                                    move |menu, path, cx| menu.write(&id, field, &path.to_string_lossy(), cx),
+                                    move |menu, path, cx| menu.write(&id, field, &windows_path(&path), cx),
                                     cx,
                                 )
                             }))

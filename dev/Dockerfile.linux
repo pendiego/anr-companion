@@ -1,0 +1,23 @@
+# Bookworm's glibc 2.36 also runs on Ubuntu 24.04, Fedora, Arch and SteamOS; a newer one would shut older ones out.
+FROM rust:1-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    clang llvm cmake pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libfontconfig-dev \
+    mesa-vulkan-drivers flatpak ostree patchelf file desktop-file-utils xvfb xauth openbox xdotool imagemagick x11-utils \
+    wine wine64 \
+ && rm -rf /var/lib/apt/lists/*
+# Bookworm's own Mesa presents nothing on Xvfb: the app's windows stay black in the tests. Only runs, never linked.
+RUN echo 'deb http://deb.debian.org/debian bookworm-backports main' >/etc/apt/sources.list.d/backports.list \
+ && apt-get update && apt-get install -y --no-install-recommends -t bookworm-backports mesa-vulkan-drivers \
+ && rm -rf /var/lib/apt/lists/*
+# Packs the AppImage. Extracted, because a container has no FUSE; its runtime is pinned too.
+RUN cd /opt \
+ && curl -sSfLO https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage \
+ && curl -sSfLO https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 \
+ && printf '%s  %s\n' \
+    ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0 appimagetool-x86_64.AppImage \
+    2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d runtime-x86_64 | sha256sum -c \
+ && chmod +x appimagetool-x86_64.AppImage && ./appimagetool-x86_64.AppImage --appimage-extract >/dev/null \
+ && mv squashfs-root appimagetool && rm appimagetool-x86_64.AppImage && chmod -R a+rX appimagetool
+# Its own target folder: objects of the two images never mix.
+ENV CARGO_HOME=/cache/cargo CARGO_TARGET_DIR=/work/target/linux CARGO_BUILD_JOBS=4 CARGO_INCREMENTAL=1
+WORKDIR /work

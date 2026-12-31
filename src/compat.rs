@@ -47,6 +47,8 @@ pub fn modern_api(modules: &[String]) -> Option<bool> {
     let old = ["d3d11.dll", "d3d10.dll", "d3d9.dll", "opengl32.dll"].into_iter().any(has);
     match (has("d3d12.dll"), has("vulkan-1.dll")) {
         (true, _) => Some(true),
+        // Under Wine, DXVK brings Vulkan into every DirectX 11 game, so only DirectX 12 counts next to it.
+        _ if old && has("ntdll.so") => Some(false),
         // Overlays bring Vulkan into DirectX 11 games, and drivers bring DirectX 11 into Vulkan ones.
         (_, true) => (!old).then_some(true),
         _ => old.then_some(false),

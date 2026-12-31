@@ -127,6 +127,14 @@ impl IniFile {
         write_atomic(&self.path, text.as_bytes())
     }
 
+    /// Takes one line out, and leaves the file alone when there is none.
+    pub fn remove(path: &Path, section: Option<&str>, key: &str) -> io::Result<()> {
+        let mut file = IniFile::load(path)?;
+        let Some((line, _)) = file.find(section, key) else { return Ok(()) };
+        file.lines.remove(line);
+        file.save()
+    }
+
     /// Re-reads the file right before writing (OptiScaler saves into it too) and changes only `changes`.
     pub fn update(path: &Path, changes: &[Change<'_>]) -> io::Result<()> {
         let mut file = IniFile::load(path)?;

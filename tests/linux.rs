@@ -1,0 +1,163 @@
+//! The app on a real X server with a window manager and a real Wine program as the game. By hand:
+//! `IMAGE=linux dev/run.sh dev/e2e.sh`
+#![cfg(target_os = "linux")]
+
+use std::{
+    fs,
+    io::Write as _,
+    path::{Path, PathBuf},
+    process::{Child, Command},
+    time::{Duration, Instant},
+};
+
+use anr_companion::platform;
+
+/// Kills what the test started, also when it fails.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+    let started = Instant::now();
+    loop {
+        if let Some(found) = look() {
+            return found;
+        }
+        assert!(started.elapsed() < Duration::from_secs(60), "no {what}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn xdotool(arguments: &[&str]) -> String {
+    let output = Command::new("xdotool").args(arguments).output().expect("xdotool");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn screenshot(name: &str) {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/screens");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join(format!("linux-{name}.png"));
+    assert!(Command::new("import").args(["-window", "root"]).arg(file).status().unwrap().success());
+}
+
+/// The process whose window has the keyboard.
+fn focused_pid() -> Option<u32> {
+    xdotool(&["getwindowfocus", "getwindowpid"]).parse().ok()
+}
+
+#[test]
+#[ignore = "needs an X server, a window manager and Wine"]
+fn the_overlay_and_the_menu_work_over_a_wine_game() {
+    let temp = std::env::temp_dir().join(format!("anr-companion-e2e-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp);
+    let game = temp.join("Fake Game");
+    fs::create_dir_all(game.join("anr")).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    fs::copy(fixtures.join("anr.ini"), game.join("anr/anr.ini")).unwrap();
+    let exe = game.join("game.exe");
+    fs::copy("/usr/lib/x86_64-linux-gnu/wine/x86_64-windows/notepad.exe", &exe).unwrap();
+
+    let prefix = temp.join("prefix");
+    let wine = Command::new("wine").arg(&exe).env("WINEPREFIX", &prefix).env("WINEDEBUG", "-all").env("WINEDLLOVERRIDES", "mscoree,mshtml=").spawn();
+    let _notepad = Running(wine.expect("wine"));
+    let (window, pid) = wait_for("Wine window in front", || {
+        platform::foreground().filter(|&(_, pid)| platform::exe_of(pid).as_deref() == Some(&exe))
+    });
+    let modules = platform::modules(pid);
+    assert!(modules.iter().any(|m| m.ends_with("/ntdll.so")), "{modules:?}");
+    assert!(modules.iter().any(|m| Path::new(m) == exe), "{modules:?}");
+
+    let config = temp.join("config");
+    fs::create_dir_all(config.join("ANR Companion")).unwrap();
+    fs::write(
+        config.join("ANR Companion/config.toml"),
+        format!(
+            "onboarded = true\ntray_notice_shown = true\nauto_update = false\nauto_update_app = false\n\
+             seen_version = \"{}\"\n[[manual_games]]\nname = \"Fake Game\"\nroot = \"{}\"\n",
+            anr_companion::selfupdate::VERSION,
+            game.display()
+        ),
+    )
+    .unwrap();
+    let app = || {
+        let mut app = Command::new(env!("CARGO_BIN_EXE_anr-companion"));
+        app.env("XDG_CONFIG_HOME", &config)
+            .env("XDG_DATA_HOME", temp.join("data"))
+            // A Wayland session: the app must still be an X11 one.
+            .env("WAYLAND_DISPLAY", "no-such-compositor");
+        app
+    };
+    let first = Running(app().arg("--background").spawn().expect("app"));
+    let app_pid = first.0.id();
+
+    // What ANR writes while the game draws.
+    std::thread::sleep(Duration::from_secs(3));
+    let mut log = fs::File::create(game.join("anr/anr-test.log")).unwrap();
+    let pacing =
+        "[12:00:01.000] [info] pacing: 600 real frames in 10.0 s, interval median 16.00 p99 25.00 max 30.00 ms";
+    writeln!(log, "{pacing}").unwrap();
+
+    // The only window yet: the app started in the background.
+    let windows = || -> Vec<String> {
+        xdotool(&["search", "--onlyvisible", "--class", platform::APP_ID]).lines().map(str::to_owned).collect()
+    };
+    let hud = wait_for("overlay", || windows().into_iter().next());
+    let geometry = xdotool(&["getwindowgeometry", "--shell", &hud]);
+    let value = |key: &str| -> i32 {
+        geometry.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).unwrap().parse().unwrap()
+    };
+    let (x, y, width, height) = (value("X"), value("Y"), value("WIDTH"), value("HEIGHT"));
+    // GPUI rounds a window up to an even width.
+    assert!((x + width - 1280).abs() <= 2 && y == 0, "top right: {geometry}");
+    std::thread::sleep(Duration::from_secs(1));
+    screenshot("overlay");
+    let drawn = |name: &str, crop: &str| -> u32 {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("target/screens/linux-{name}.png"));
+        let colors = Command::new("convert").arg(file).args(["-crop", crop, "-format", "%k", "info:"]).output();
+        String::from_utf8_lossy(&colors.expect("convert").stdout).trim().parse().unwrap()
+    };
+    // A blank window has one colour; the pill and its text have many.
+    assert!(drawn("overlay", &format!("{width}x{height}+{x}+{y}")) > 16, "the overlay drew nothing");
+    // A click on the overlay lands on what is under it.
+    xdotool(&["mousemove", &(x + width / 2).to_string(), &(y + height / 2).to_string()]);
+    let under = xdotool(&["getmouselocation", "--shell"]);
+    assert!(!under.lines().any(|l| l == format!("WINDOW={hud}")), "the overlay takes the pointer: {under}");
+
+    xdotool(&["key", "ctrl+F11"]);
+    wait_for("menu with the keyboard", || (focused_pid() == Some(app_pid)).then_some(()));
+    std::thread::sleep(Duration::from_secs(2));
+    // The search box, then letters: the screenshot shows them.
+    xdotool(&["mousemove", "275", "78", "click", "1"]);
+    xdotool(&["type", "--delay", "100", "fake"]);
+    std::thread::sleep(Duration::from_secs(1));
+    screenshot("menu");
+    assert!(drawn("menu", "1280x800+0+0") > 256, "the menu drew nothing");
+    xdotool(&["key", "Escape"]);
+    wait_for("game with the keyboard again", || {
+        (platform::foreground()? == (window, pid) && focused_pid() != Some(app_pid)).then_some(())
+    });
+
+    let mut second = app().spawn().expect("second start");
+    assert!(wait_for("second copy to leave", || second.try_wait().unwrap()).success());
+    wait_for("desktop window", || {
+        let named = xdotool(&["search", "--onlyvisible", "--name", "^ANR Companion$"]);
+        (!named.is_empty()).then_some(())
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    screenshot("desktop");
+    assert!(drawn("desktop", "1280x800+0+0") > 256, "the window drew nothing");
+
+    // The game closes: its prefix now prefers ANR's library.
+    drop(_notepad);
+    assert!(Command::new("wineserver").arg("-k").env("WINEPREFIX", &prefix).status().is_ok());
+    wait_for("override in the prefix", || {
+        let registry = fs::read_to_string(prefix.join("user.reg")).ok()?;
+        registry.contains("\"_nvngx\"=\"native,builtin\"").then_some(())
+    });
+    let _ = fs::remove_dir_all::<PathBuf>(temp);
+}

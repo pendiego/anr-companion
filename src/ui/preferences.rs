@@ -5,10 +5,11 @@ use gpui_kit_assets::IconName;
 use rust_i18n::t;
 
 use gpui::Window;
-use gpui_component::{WindowExt as _, text::TextView};
+use gpui_component::{Disableable as _, WindowExt as _, text::TextView};
 use super::{Menu, material::Toggle, widgets};
 use crate::{
     config::Language,
+    report,
     selfupdate::{self, SelfUpdate},
     updater::Latest,
 };
@@ -24,6 +25,22 @@ impl Menu {
                     button.label(t!("selfupdate.notes").into_owned()).on_click(|_, _, cx| {
                         cx.open_url(&format!("https://github.com/pendiego/anr-companion/releases/tag/v{}", selfupdate::VERSION));
                     })
+                }))
+        });
+    }
+
+    /// What a report has, where it goes, and the ones already sent.
+    pub fn explain_reports(window: &mut Window, cx: &mut gpui::App) {
+        window.open_dialog(cx, |dialog, _, cx| {
+            let sent = report::copies();
+            let any = sent.is_file();
+            dialog.centered().w(px(720.)).bg(crate::theme::INK)
+                .title(t!("preferences.reports").into_owned())
+                .child(TextView::markdown("reports", report::explained(&rust_i18n::locale())))
+                .footer(widgets::plate("sent-reports", false, 36., cx, |button| {
+                    let label = if any { "preferences.reports_open" } else { "preferences.reports_none" };
+                    button.label(t!(label).into_owned()).disabled(!any)
+                        .on_click(move |_, _, cx| cx.open_with_system(&sent))
                 }))
         });
     }
@@ -135,6 +152,7 @@ impl Menu {
             Latest::Offline => t!("preferences.offline").into_owned(),
         };
         let auto_update_app = self.state.read(cx).config.auto_update_app;
+        let send_errors = self.state.read(cx).config.send_errors;
         let app_update = Self::update_control(&self.state, false, cx);
         let row = |row: gpui::Div| {
             row.when(!self.over_game, |d| {
@@ -186,6 +204,24 @@ impl Menu {
                         })
                     }
                 }),
+            )))
+            .child(row(widgets::setting_row(
+                t!("preferences.send_errors").into_owned(),
+                Some(t!("preferences.send_errors_help").into_owned().into()),
+                div().flex().items_center().gap(px(12.))
+                    .child(widgets::plate("explain-reports", false, 36., cx, |button| {
+                        button.label(t!("preferences.reports_what").into_owned())
+                            .on_click(|_, window, cx| Self::explain_reports(window, cx))
+                    }))
+                    .child(Toggle::new("send-errors", send_errors, t!("preferences.send_errors").into_owned(), {
+                        let state = self.state.clone();
+                        move |on, _, cx| {
+                            state.update(cx, |state, cx| {
+                                state.set_send_errors(on);
+                                cx.notify();
+                            })
+                        }
+                    })),
             )))
             .child(row(widgets::setting_row(t!("app.name").into_owned(), None,
                 div().flex().items_center().gap(px(12.)).when(!self.over_game, |d| {

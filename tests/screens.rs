@@ -161,7 +161,12 @@ impl Harness {
                 rust_i18n::set_locale(language.locale());
                 gpui_component::set_locale(language.locale());
                 for game in list.iter().filter(|g| g.kind != InstallKind::None) {
-                    let known = GameConfig { version: Some("v0.2.0".into()), ..Default::default() };
+                    // A game that ran once: its Wine prefix is known, so Linux shows what Windows shows.
+                    let prefix = games.join("prefix");
+                    fs::create_dir_all(&prefix).unwrap();
+                    fs::write(prefix.join("user.reg"), "WINE REGISTRY Version 2\n").unwrap();
+                    let known =
+                        GameConfig { version: Some("v0.2.0".into()), prefix: Some(prefix), ..Default::default() };
                     state.config.games.insert(game.id.clone(), known);
                 }
                 state.latest = release("v0.2.0");
@@ -274,6 +279,19 @@ fn screens() {
             h.menu(&format!("{lang}-companion-{name}"), &state, (880., 600.), false, |_, _, _| {});
         }
         h.cx.update(|cx| state.update(cx, |s, _| s.app_update = SelfUpdate::Current));
+        h.menu(&format!("{lang}-error-reports"), &state, (880., 600.), false, |menu, window, cx| {
+            menu.go(Page::Preferences, cx);
+            Menu::explain_reports(window, cx);
+        });
+        // Linux only: a game never started has no prefix to write to.
+        if cfg!(target_os = "linux") {
+            let id = "test:Cyberpunk 2077";
+            let known = h.cx.update(|cx| state.update(cx, |s, _| s.config.games.get_mut(id).unwrap().prefix.take()));
+            h.menu(&format!("{lang}-launch-options"), &state, (880., 600.), false, |menu, _, cx| {
+                menu.select(id.into(), cx)
+            });
+            h.cx.update(|cx| state.update(cx, |s, _| s.config.games.get_mut(id).unwrap().prefix = known));
+        }
         h.menu(&format!("{lang}-game-without-anr"), &state, (1120., 720.), false, |menu, _, cx| {
             menu.select("test:The Witcher 3: Wild Hunt Complete Edition".into(), cx)
         });
@@ -514,6 +532,16 @@ fn onboarding() {
             press(&mut h, "right");
             film(&mut h, "6-stays", 20, &[]);
             assert!(!h.cx.update(|cx| state.read(cx).config.onboarded));
+            // Reading what a report has does not leave the tour, and turns nothing on.
+            h.cx.update_window(window, |_, window, cx| Menu::explain_reports(window, cx)).unwrap();
+            film(&mut h, "6-reports", 30, &[]);
+            press(&mut h, "escape");
+            film(&mut h, "6-read", 30, &[]);
+            h.cx.update_window(window, |_, window, cx| {
+                assert!(!gpui_component::WindowExt::has_active_dialog(window, cx), "Esc closes it");
+            })
+            .unwrap();
+            h.cx.update(|cx| assert!(!state.read(cx).config.onboarded && !state.read(cx).config.send_errors));
             press(&mut h, "enter");
             film(&mut h, "7-menu", 90, keep(&[4, 14, 24, 89]));
             assert!(h.cx.update(|cx| state.read(cx).config.onboarded));

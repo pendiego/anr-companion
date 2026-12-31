@@ -70,8 +70,8 @@ impl Driver {
     }
 
     /// The latest answer. Also asks for the next one, about the game that is running.
-    pub fn poll(&self, game: Option<&Path>) -> Reading {
-        let _ = self.ask.try_send(game.map(Path::to_owned));
+    pub fn poll(&self, game: Option<(u32, &Path)>) -> Reading {
+        let _ = self.ask.try_send(game.map(|(_, exe)| exe.to_owned()));
         self.last.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
