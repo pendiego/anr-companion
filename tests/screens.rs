@@ -13,6 +13,7 @@ use anr_companion::{
     config::{GameConfig, HudStyle, Language},
     game::{Game, InstallKind},
     glass::Backdrop,
+    gpu::{self, Card, Load, Reading},
     install::Release,
     state::AppState,
     telemetry::Metrics,
@@ -260,6 +261,22 @@ fn screens() {
                 h.menu(&format!("{lang}-{w}-{name}"), &state, (w, ht), false, |menu, _, cx| menu.go(page, cx));
             }
         }
+        use anr_companion::selfupdate::{SelfUpdate, VERSION};
+        h.cx.update(|cx| state.update(cx, |s, _| {
+            s.config.seen_version = "0.0.1".into();
+            s.release_notes = Some("• Update notifications\n• Bug reports on GitHub".into());
+        }));
+        h.menu(&format!("{lang}-whats-new"), &state, (880., 600.), false, |_, _, _| {});
+        assert_eq!(h.cx.update(|cx| state.read(cx).config.seen_version.clone()), VERSION);
+        let Latest::Ready(next) = release("v1.2.3") else { unreachable!() };
+        for (name, update) in [("available", SelfUpdate::Available(next)), ("ready", SelfUpdate::Installed("v1.2.3".into()))] {
+            h.cx.update(|cx| state.update(cx, |s, _| {
+                s.config.auto_update_app = false;
+                s.app_update = update;
+            }));
+            h.menu(&format!("{lang}-companion-{name}"), &state, (880., 600.), false, |_, _, _| {});
+        }
+        h.cx.update(|cx| state.update(cx, |s, _| s.app_update = SelfUpdate::Current));
         h.menu(&format!("{lang}-game-without-anr"), &state, (1120., 720.), false, |menu, _, cx| {
             menu.select("test:The Witcher 3: Wild Hunt Complete Edition".into(), cx)
         });
@@ -518,5 +535,113 @@ fn onboarding() {
         let saved = fs::read_to_string(h.root.join(format!("games-{language:?}/config.toml"))).unwrap();
         assert!(saved.contains("onboarded = true"));
     }
+    let _ = fs::remove_dir_all(&h.root);
+}
+
+/// What depends on the card: its load, the driver settings in the way of ANR, and the options for it.
+#[test]
+fn cards() {
+    let mut h = Harness::new("cards");
+    let load = Load { percent: Some(97), celsius: Some(64), watts: Some(231) };
+    let card = |vendor, device, name: &str| Card { vendor, device, name: name.into(), driver: "32.0.15.9186".into() };
+    let vendors = [
+        ("geforce", card(gpu::NVIDIA, 0x1F08, "NVIDIA GeForce RTX 2060"), vec!["Smooth Motion"]),
+        ("radeon", card(gpu::AMD, 0x7550, "AMD Radeon RX 9070 XT"), vec!["Radeon Anti-Lag", "AMD Fluid Motion Frames"]),
+        ("arc", card(gpu::INTEL, 0xE20B, "Intel(R) Arc(TM) B580 Graphics"), vec!["FPS Limiter"]),
+    ];
+    for (language, (vendor, card, clashes)) in
+        [Language::PtBr, Language::En].into_iter().flat_map(|l| vendors.iter().map(move |v| (l, v)))
+    {
+        let lang = language.locale();
+        let state = h.state(language);
+        state_running(&mut h, &state);
+        h.cx.update(|cx| state.update(cx, |state, _| {
+            state.current = Some(("test:Hogwarts Legacy".into(), 1));
+            state.card = Some(card.clone());
+            state.metrics.load = load;
+            state.set_driver(Reading { load, clashes: clashes.clone() });
+        }));
+        h.menu(&format!("{lang}-{vendor}-game"), &state, (1200., 800.), false, |menu, _, cx| {
+            menu.select("test:Hogwarts Legacy".into(), cx)
+        });
+        h.menu(&format!("{lang}-{vendor}-game-over"), &state, (1280., 720.), true, |menu, _, cx| {
+            menu.select("test:Hogwarts Legacy".into(), cx)
+        });
+        h.menu(&format!("{lang}-{vendor}-options"), &state, (1200., 2400.), false, |menu, _, cx| {
+            menu.select("test:Hogwarts Legacy".into(), cx);
+            menu.expand_all(cx);
+        });
+        h.menu(&format!("{lang}-{vendor}-preferences"), &state, (1200., 1000.), false, |menu, _, cx| {
+            menu.go(Page::Preferences, cx)
+        });
+        h.cx.update(|cx| state.update(cx, |state, _| state.config.hud.style = HudStyle::Card));
+        h.menu(&format!("{lang}-{vendor}-overlay"), &state, (1200., 1000.), false, |menu, _, cx| menu.go(Page::Overlay, cx));
+    }
+    for language in [Language::PtBr, Language::En] {
+        let lang = language.locale();
+        let state = h.state(language);
+        h.cx.update(|cx| state.update(cx, |state, _| {
+            state.card = Some(card(gpu::NVIDIA, 0x1C8D, "NVIDIA GeForce GTX 1050"));
+        }));
+        h.menu(&format!("{lang}-old-card"), &state, (1200., 800.), false, |menu, _, cx| {
+            menu.select("test:The Witcher 3: Wild Hunt Complete Edition".into(), cx)
+        });
+        let mut metrics = live_metrics();
+        metrics.load = load;
+        let cfg = anr_companion::config::Hud { style: HudStyle::Card, ..Default::default() };
+        h.hud(&format!("{lang}-card-hud"), &metrics, cfg, 0);
+    }
+    let _ = fs::remove_dir_all(&h.root);
+}
+
+/// Only the rows in view exist, so the keyboard has to bring the others there.
+#[test]
+fn long_list() {
+    let mut h = Harness::new("list");
+    let state = h.state(Language::En);
+    let root = h.root.join("many");
+    let games: Vec<Game> = (0..200).map(|i| fake_game(&root, &format!("Game {i:03}"), "dlss")).collect();
+    h.cx.update(|cx| state.update(cx, |state, _| state.set_games(games)));
+    let mut menu = None;
+    let window = h
+        .cx
+        .open_window(size(px(1200.), px(800.)), |window, cx| {
+            let view = cx.new(|cx| Menu::new(state.clone(), false, window, cx));
+            menu = Some(view.clone());
+            let over = cx.new(|_| Over { view: view.into(), behind: Behind::Flat(0x101014) });
+            cx.new(|cx| Root::new(over, window, cx))
+        })
+        .unwrap();
+    let (window, menu) = (AnyWindowHandle::from(window), menu.unwrap());
+    h.cx.run_until_parked();
+    let press = |h: &mut Harness, key: &'static str| {
+        let stroke = gpui::Keystroke::parse(key).unwrap();
+        h.cx.update_window(window, |_, window, cx| window.dispatch_keystroke(stroke, cx)).unwrap();
+        h.cx.run_until_parked();
+        h.cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+    };
+    let selected = |h: &Harness| menu.read_with(&h.cx, |menu, _| menu.selected.clone().unwrap());
+    assert_eq!(selected(&h), "test:Game 000");
+    // A click on the second game gives the list the keyboard.
+    click(&mut h, window, point(px(150.), px(300.)));
+    h.cx.run_until_parked();
+    let clicked = selected(&h);
+    assert_ne!(clicked, "test:Game 000", "the click missed the list");
+    let first: usize = clicked[clicked.len() - 3..].parse().unwrap();
+    for _ in 0..60 {
+        press(&mut h, "down");
+    }
+    assert_eq!(selected(&h), format!("test:Game {:03}", first + 60));
+    h.shot("list-walked", window);
+    // The row under the pointer is another one now, and it is the one a click picks.
+    click(&mut h, window, point(px(150.), px(300.)));
+    h.cx.run_until_parked();
+    let clicked: usize = selected(&h)[10..].parse().unwrap();
+    assert!((first + 30..first + 60).contains(&clicked), "picked game {clicked}");
+    for _ in 0..200 {
+        press(&mut h, "up");
+    }
+    assert_eq!(selected(&h), "test:Game 000");
+    h.shot("list-top", window);
     let _ = fs::remove_dir_all(&h.root);
 }

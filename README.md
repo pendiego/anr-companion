@@ -35,7 +35,8 @@
 - **One-click ANR:** install, update, and remove ANR with its official scripts. The app finds the right folder and the right package for you.
 - **Per-game settings:** super resolution, ray reconstruction, frame generation, quality, recording, and OptiScaler.
 - **Compatibility check:** know whether a game runs on an API that ANR supports, and why ANR is not running when it is not.
-- **In-game overlay:** measured FPS twice a second, 1% low, ANR cost, and a frame-time graph.
+- **In-game overlay:** measured FPS, 1% low, ANR cost, and a frame-time graph that follows the game ten times a second.
+- **Made for your card:** the load, temperature, and power of an NVIDIA, AMD, or Intel card, only the options that work on it, and a warning when a driver setting gets in the way of ANR.
 
 ## Start a game
 
@@ -80,12 +81,44 @@ While a game runs, ANR Companion looks at the libraries it loaded and tells you 
 
 | What the page says | What to do |
 | --- | --- |
-| DLSS is off | Turn on DLSS in the game's graphics settings. |
+| DLSS is off | Turn on DLSS in the game's graphics settings. If the game does not offer it, see [Fix a problem on your card](#fix-a-problem-on-your-card). |
 | The game does not accept ANR the way it is installed | Close the game. The app reinstalls ANR in another way and keeps your settings. |
 | There is an ANR in a folder the game does not use | Close the game. The app moves ANR to the folder the game runs from. |
 | The anti-cheat keeps it out | Uninstall ANR from this game. |
 
 These repairs happen on their own while **automatic updates** are on. In a game with an anti-cheat, the app never changes anything by itself: use **Fix** on the game's page.
+
+### Your graphics card
+
+ANR Companion finds the graphics card by itself; **Settings** shows its name and driver. While a game runs, the **Card** overlay and the game's page show the card's load, temperature, and power. Options that cannot work on your card are hidden.
+
+The game's page also warns you when a driver setting can make generated frames uneven:
+
+| Card | Setting to turn off | Where the app reads it |
+| --- | --- | --- |
+| NVIDIA | **Smooth Motion** | NVML and NVAPI, for the game that runs |
+| AMD | **AMD Fluid Motion Frames** and **Radeon Anti-Lag** | [ADLX](https://gpuopen.com/adlx/), global settings only |
+| Intel | **FPS Limiter**; use **FPS limit** in this app instead | [IGCL](https://github.com/intel/drivers.gpu.control-library), for the game that runs |
+
+Each vendor's driver installs its own library for this. The app only reads the settings and never changes them. A sensor that the driver does not offer, like the power of many laptops, is left out.
+
+ANR needs at least a GeForce GTX 16 or RTX 20, an Intel Arc, or a Core Ultra. On an older card the app says so, and you can still install it.
+
+### Fix a problem on your card
+
+Turn these on only when something is wrong. They are under **OptiScaler** on the game's page:
+
+| Option | Card | When to turn it on |
+| --- | --- | --- |
+| **Use the game's FSR** | All | The game does not offer DLSS. Then pick FSR in the game, and ANR takes its place. |
+| **Keep the game's DLSS files** | NVIDIA | The game crashes. NVIDIA's driver can swap the game's DLSS files for newer ones. |
+| **Repair generated frames** | AMD | Generated frames show glitches. It can cause stutter. |
+| **Fix the DirectX 12 error** | Intel | An Unreal Engine game says that DirectX 12 is not supported. |
+
+Two more settings make a difference on some cards:
+
+- **FPS limit:** on NVIDIA and Intel, a limit a little below the FPS you get makes the controls respond faster. The limit counts generated frames too, like the main FPS in the overlay.
+- **Super Resolution:** on a GeForce RTX 20, DLSS is much faster than ANR's upscaler. Turn it off to let DLSS upscale, and keep ANR for frame generation.
 
 ## Use the overlay
 
@@ -100,9 +133,9 @@ Change the key combinations under **Shortcuts**. To hide the overlay for one tit
 
 In **Overlay**, select **Pill** for a compact readout or **Card** for more detail. Choose the position, size, opacity, accent color, and metrics. The preview uses sample data, so you can adjust it before you launch a game.
 
-Live metrics come from ANR logs. **Real FPS** is measured: it counts the frames the game draws, before frame generation, every half second. **With FG (calculated)** multiplies it by the frame generation multiplier, because ANR does not log when generated frames appear on screen. The card can also show the 1% low, ANR cost in milliseconds, input and output resolutions, and a frame-time graph.
+Live metrics come from ANR logs. The main number is the **FPS with FG**, which includes the generated frames. It is calculated: ANR does not log when generated frames appear on screen, so the app multiplies the real FPS by the frame generation multiplier. **Real FPS** is measured: it counts the frames the game draws, before frame generation, every half second. It is a smaller row on the card, and the main number while frame generation is off. The card can also show the 1% low, ANR cost in milliseconds, input and output resolutions, and a frame-time graph. These count real frames only. ANR reports the 1% low only while frame generation runs. Without it, the card shows the lowest FPS in the graph.
 
-The half-second FPS needs ANR's super resolution or ray reconstruction to be running. With only frame generation, as in ANR 1.0, ANR reports the FPS every 10 seconds. After you update ANR Companion, restart a game that was already open.
+The graph gets a new point every tenth of a second and shows the last 20 seconds. The FPS stays up for half a second so that you can read it. Both need ANR's super resolution or ray reconstruction to be running. With only frame generation, as in ANR 1.0, ANR reports the FPS every 10 seconds. After you update ANR Companion, restart a game that was already open.
 
 ### Menu and capture
 

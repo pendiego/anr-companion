@@ -22,6 +22,7 @@ use super::{
 };
 use crate::{
     config::{Accent, Hud, HudStyle, Position},
+    gpu::Load,
     telemetry::Metrics,
     theme,
 };
@@ -102,7 +103,11 @@ impl Menu {
         };
 
         // The preview draws the real HUD at the chosen corner.
-        let metrics = sample();
+        let card = self.state.read(cx).card.is_some();
+        let mut metrics = sample();
+        if card {
+            metrics.load = Load { percent: Some(97), celsius: Some(64), watts: Some(231) };
+        }
         let (h, v) = cfg.position.anchor();
         let now = Instant::now();
         let preview = div()
@@ -213,7 +218,8 @@ impl Menu {
             .child(toggle("m-multiplier", "metric.multiplier", cfg.multiplier, |h, on| h.multiplier = on, cx))
             .child(toggle("m-cost", "metric.cost", cfg.cost, |h, on| h.cost = on, cx))
             .child(toggle("m-resolution", "metric.resolution", cfg.resolution, |h, on| h.resolution = on, cx))
-            .child(toggle("m-chart", "overlay.chart", cfg.chart, |h, on| h.chart = on, cx));
+            .child(toggle("m-chart", "overlay.chart", cfg.chart, |h, on| h.chart = on, cx))
+            .when(card, |list| list.child(toggle("m-gpu", "GPU", cfg.gpu, |h, on| h.gpu = on, cx)));
 
         div()
             .id("overlay-page")

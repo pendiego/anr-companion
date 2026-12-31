@@ -158,6 +158,9 @@ field.sr.label:
 field.sr.help:
   en: "Renders smaller and upscales with ANR's model."
   pt-BR: "Renderiza menor e amplia com o modelo do ANR."
+field.sr.help_rtx_20:
+  en: "On this card DLSS is much faster. Turn this off to let DLSS upscale, and keep ANR for frame generation."
+  pt-BR: "Nesta placa o DLSS é bem mais rápido. Desligue para o DLSS ampliar, e deixe o ANR só para gerar quadros."
 field.rr.label:
   en: "Ray Reconstruction"
   pt-BR: "Ray Reconstruction"
@@ -248,6 +251,12 @@ field.vulkan.label:
 field.vulkan.help:
   en: "What upscales Vulkan games."
   pt-BR: "Quem amplia a imagem em jogos Vulkan."
+field.fsr_input.label:
+  en: "Use the game's FSR"
+  pt-BR: "Usar o FSR do jogo"
+field.fsr_input.help:
+  en: "For games that do not offer DLSS. Pick FSR in the game, and ANR takes its place."
+  pt-BR: "Para jogos que não oferecem DLSS. Escolha FSR no jogo, e o ANR entra no lugar dele."
 field.fg_input.label:
   en: "Frame Generation input"
   pt-BR: "Origem do Frame Generation"
@@ -266,12 +275,33 @@ field.fg_replacement.label:
 field.fg_replacement.help:
   en: "What generates frames instead of DLSS-G."
   pt-BR: "Quem gera os quadros no lugar do DLSS-G."
+field.depth_copy.label:
+  en: "Repair generated frames"
+  pt-BR: "Reparar quadros gerados"
+field.depth_copy.help:
+  en: "Only if they show glitches on your Radeon: it can cause stutter."
+  pt-BR: "Só se eles tiverem defeitos na sua Radeon: pode causar engasgos."
+field.own_dlss.label:
+  en: "Keep the game's DLSS files"
+  pt-BR: "Manter os arquivos DLSS do jogo"
+field.own_dlss.help:
+  en: "NVIDIA's driver can swap them for newer ones. Only if the game crashes."
+  pt-BR: "O driver da NVIDIA pode trocá-los por outros mais novos. Só se o jogo fechar sozinho."
+field.unreal_dx12.label:
+  en: "Fix the DirectX 12 error"
+  pt-BR: "Corrigir o erro do DirectX 12"
+field.unreal_dx12.help:
+  en: "Only if an Unreal Engine game says that DirectX 12 is not supported."
+  pt-BR: "Só se um jogo da Unreal Engine disser que o DirectX 12 não é compatível."
 field.fps_limit.label:
   en: "FPS limit"
   pt-BR: "Limite de FPS"
 field.fps_limit.help:
-  en: "0 = no limit."
-  pt-BR: "0 = sem limite."
+  en: "0 = no limit. Counts generated frames too."
+  pt-BR: "0 = sem limite. Conta também os quadros gerados."
+field.fps_limit.help_latency:
+  en: "0 = no limit. Counts generated frames too. A little below your FPS, the controls respond faster."
+  pt-BR: "0 = sem limite. Conta também os quadros gerados. Um pouco abaixo do seu FPS, os controles respondem mais rápido."
 field.sharpness_override.label:
   en: "Override sharpness"
   pt-BR: "Forçar nitidez"
@@ -303,14 +333,20 @@ choice.clear:
   en: "Clear"
   pt-BR: "Limpar"
 metric.fps_fg:
-  en: "With FG (calculated)"
-  pt-BR: "Com FG (calculado)"
+  en: "FPS with FG"
+  pt-BR: "FPS com FG"
+metric.fps_both:
+  en: "FPS (real: %{real})"
+  pt-BR: "FPS (real: %{real})"
 metric.fps_real:
   en: "Real FPS"
   pt-BR: "FPS real"
 metric.low:
   en: "1% low"
   pt-BR: "1% low"
+metric.lowest:
+  en: "Lowest FPS"
+  pt-BR: "FPS mínimo"
 metric.cost:
   en: "ANR cost"
   pt-BR: "Custo ANR"
@@ -356,9 +392,18 @@ warning.no_way:
 warning.dlss_off:
   en: "it is loaded, but DLSS is off. Turn on DLSS in the game's graphics settings"
   pt-BR: "ele foi carregado, mas o DLSS está desligado. Ligue o DLSS nas opções gráficas do jogo"
+warning.dlss_hidden:
+  en: "it is loaded, but DLSS is off. Turn on DLSS in the game's graphics settings. If it is not there, turn on “Use the game's FSR” in the OptiScaler settings below"
+  pt-BR: "ele foi carregado, mas o DLSS está desligado. Ligue o DLSS nas opções gráficas do jogo. Se não houver, ligue “Usar o FSR do jogo” nas opções do OptiScaler abaixo"
 warning.anti_cheat:
   en: "this game's anti-cheat keeps it out"
   pt-BR: "o anti-cheat deste jogo impede"
+driver.clash:
+  en: "For smooth motion with ANR, turn this off in %{app}: %{what}."
+  pt-BR: "Para o movimento ficar suave com o ANR, desligue no %{app}: %{what}."
+card.old:
+  en: "ANR is not made for this graphics card, which is too old. It needs at least: %{least}."
+  pt-BR: "O ANR não foi feito para esta placa de vídeo, que é antiga demais. O mínimo é: %{least}."
 repair.refused:
   en: "This game does not accept ANR the way it is installed."
   pt-BR: "Este jogo não aceita o ANR do jeito que está instalado."
@@ -509,6 +554,9 @@ preferences.autostart_help:
 preferences.version:
   en: "Latest ANR version"
   pt-BR: "Versão do ANR disponível"
+preferences.card:
+  en: "Graphics card"
+  pt-BR: "Placa de vídeo"
 preferences.checking:
   en: "Checking…"
   pt-BR: "Verificando…"
@@ -668,6 +716,33 @@ selfupdate.restart:
 selfupdate.failed:
   en: "Could not update ANR Companion: %{error}"
   pt-BR: "Não foi possível atualizar o ANR Companion: %{error}"
+selfupdate.news:
+  en: "What’s new"
+  pt-BR: "Novidades"
+selfupdate.available:
+  en: "ANR Companion %{version} is available"
+  pt-BR: "ANR Companion %{version} disponível"
+selfupdate.ready:
+  en: "ANR Companion %{version} is ready. Restart now or use it next time you open the app."
+  pt-BR: "ANR Companion %{version} está pronto. Reinicie agora ou use a nova versão na próxima abertura."
+selfupdate.later:
+  en: "Later"
+  pt-BR: "Mais tarde"
+selfupdate.notes:
+  en: "View release on GitHub"
+  pt-BR: "Ver versão no GitHub"
+selfupdate.loading:
+  en: "Loading release notes…"
+  pt-BR: "Carregando novidades…"
+selfupdate.no_notes:
+  en: "Release notes unavailable. Check this version on GitHub."
+  pt-BR: "Novidades indisponíveis. Consulte esta versão no GitHub."
+preferences.bug:
+  en: "Report a bug"
+  pt-BR: "Reportar um bug"
+preferences.bug_help:
+  en: "Found a problem? Tell us on GitHub Issues."
+  pt-BR: "Encontrou um problema? Conte no GitHub Issues."
 preferences.tour:
   en: "Introduction"
   pt-BR: "Apresentação"

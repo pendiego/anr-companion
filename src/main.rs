@@ -14,7 +14,7 @@ use std::{
 use anr_companion::{
     config::{Config, Position},
     game,
-    platform::{self, Capture, Shell, ShellEvent, TrayLabels},
+    platform::{self, Capture, Driver, Shell, ShellEvent, TrayLabels},
     selfupdate,
     state::AppState,
     theme,
@@ -59,6 +59,7 @@ struct Controller {
     state: Entity<AppState>,
     shell: Shell,
     menu: Option<MenuWindow>,
+    driver: Option<Driver>,
     hud: Option<HudWindow>,
     me: Weak<RefCell<Controller>>,
     generation: u64,
@@ -437,14 +438,20 @@ fn run(controller: Rc<RefCell<Controller>>, cx: &mut App) {
                     updater::check(&state, cx);
                     selfupdate::check(&state, cx);
                 }
+                let mut news = false;
                 if tick % 5 == 0 {
                     controller.check_focus(cx);
-                    controller.state.update(cx, |state, cx| {
-                        if state.poll_metrics() {
-                            cx.notify();
-                        }
-                    });
+                    let current = state.read(cx).current.as_ref().map(|current| current.1);
+                    let wanted = controller.menu.is_some() || current.is_some();
+                    let game = current.and_then(|pid| controller.processes.get(&pid)).map(PathBuf::as_path);
+                    let reading = controller.driver.as_ref().filter(|_| wanted).map(|driver| driver.poll(game));
+                    news = reading.is_some_and(|reading| state.update(cx, |state, _| state.set_driver(reading)));
                 }
+                state.update(cx, |state, cx| {
+                    if state.poll_metrics() || news {
+                        cx.notify();
+                    }
+                });
                 if tick % 30 == 0 {
                     controller.check_alive(cx);
                     controller.check_modules(cx);
@@ -502,12 +509,19 @@ fn main() {
         .run(move |cx| {
             gpui_component::init(cx);
             theme::init(cx);
-            let state = cx.new(|_| AppState::new(Config::default_path()));
+            let card = platform::card();
+            let driver = card.clone().map(Driver::start);
+            let state = cx.new(|_| {
+                let mut state = AppState::new(Config::default_path());
+                state.card = card;
+                state
+            });
             let shell = Shell::new(instance, &tray_labels());
             let controller = Rc::new(RefCell::new(Controller {
                 state: state.clone(),
                 shell,
                 menu: None,
+                driver,
                 hud: None,
                 me: Weak::new(),
                 generation: 0,

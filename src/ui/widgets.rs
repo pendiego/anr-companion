@@ -67,7 +67,7 @@ pub fn metric_card(label: impl Into<SharedString>, value: impl Into<SharedString
     div()
         .flex_1()
         // Narrow windows wrap the cards 2×2 instead of clipping them.
-        .min_w(px(160.))
+        .min_w(px(140.))
         .relative()
         .bg(linear_gradient(180., linear_color_stop(theme::SELECTED, 0.), linear_color_stop(theme::CARD, 1.)))
         .shadow(vec![BoxShadow::new(px(0.), px(-12.), gpui::hsla(0., 0., 1., 0.07)).blur_radius(px(20.)).inset()])

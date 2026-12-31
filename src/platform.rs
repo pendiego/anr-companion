@@ -38,7 +38,17 @@ pub type Failed = HashSet<Action>;
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
+mod driver;
+#[cfg(windows)]
+mod intel;
+#[cfg(windows)]
+mod nvidia;
+#[cfg(windows)]
+mod radeon;
+#[cfg(windows)]
 pub use capture::Capture;
+#[cfg(windows)]
+pub use driver::Driver;
 #[cfg(windows)]
 pub use windows_impl::*;
 
@@ -50,6 +60,7 @@ mod inert {
     use gpui::{DisplayId, Window};
 
     use super::{Action, Failed, ShellEvent, TrayLabels};
+    use crate::gpu::{Card, Reading};
 
     pub type WindowHandleRaw = isize;
 
@@ -91,6 +102,20 @@ mod inert {
     pub fn set_autostart(_: bool) -> std::io::Result<()> {
         Ok(())
     }
+    pub fn card() -> Option<Card> {
+        None
+    }
+
+    pub struct Driver;
+
+    impl Driver {
+        pub fn start(_: Card) -> Driver {
+            Driver
+        }
+        pub fn poll(&self, _: Option<&std::path::Path>) -> Reading {
+            Reading::default()
+        }
+    }
 
     pub struct Capture;
 
@@ -129,6 +154,9 @@ mod windows_impl {
                     DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
                     DwmSetWindowAttribute,
                 },
+                Dxgi::{
+                    CreateDXGIFactory1, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIDevice, IDXGIFactory6,
+                },
                 Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
             },
             System::{
@@ -148,10 +176,11 @@ mod windows_impl {
                 SetWindowPos, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
             },
         },
-        core::{HSTRING, PWSTR, w},
+        core::{HSTRING, Interface as _, PWSTR, w},
     };
 
     use super::{Action, Failed, ShellEvent, TrayLabels};
+    use crate::gpu::Card;
 
     pub type WindowHandleRaw = isize;
 
@@ -186,6 +215,24 @@ mod windows_impl {
             }
             let show = CreateEventW(None, false, false, show_name).ok()?;
             Some(Instance { show })
+        }
+    }
+
+    /// The card games run on: the fast one, where there are two.
+    pub fn card() -> Option<Card> {
+        // SAFETY: plain calls on objects that live to the end of the function.
+        unsafe {
+            let factory: IDXGIFactory6 = CreateDXGIFactory1().ok()?;
+            let adapter: IDXGIAdapter1 =
+                factory.EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE).ok()?;
+            let about = adapter.GetDesc1().ok()?;
+            let version = adapter.CheckInterfaceSupport(&IDXGIDevice::IID).unwrap_or_default();
+            Some(Card {
+                vendor: about.VendorId,
+                device: about.DeviceId,
+                name: String::from_utf16_lossy(about.Description.split(|c| *c == 0).next()?).trim().to_owned(),
+                driver: [48, 32, 16, 0].map(|shift| (version >> shift & 0xFFFF).to_string()).join("."),
+            })
         }
     }
 

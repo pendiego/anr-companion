@@ -6,6 +6,7 @@ pub mod compat;
 pub mod config;
 pub mod game;
 pub mod glass;
+pub mod gpu;
 pub mod hotkeys;
 pub mod ini;
 pub mod install;

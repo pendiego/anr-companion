@@ -10,7 +10,12 @@ use std::{
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use crate::{compat, ini::IniFile, state::lower};
+use crate::{
+    compat,
+    gpu::{self, Card},
+    ini::IniFile,
+    state::lower,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallKind {
@@ -476,10 +481,14 @@ pub const FIELDS: &[Field] = &[
         ("portable", "portable"), ("portable-linalg", "portable-linalg"), ("portable-xmx", "portable-xmx"),
         ("portable-xmx8", "portable-xmx8"),
     ])),
+    Field {
+        group: Group::FrameGen,
+        ..opti("fps_limit", "Framerate", "FramerateLimit", Control::Slider { min: 0., max: 360., step: 1. })
+    },
     field("nits_per_unit", Group::Advanced, FG, "nits_per_unit", Control::Slider { min: 40., max: 500., step: 10. }),
     field("auto_dumps", Group::Advanced, BOTH, "auto_dumps", ON_OFF),
     opti("dx12", "Upscalers", "Dx12Upscaler", Control::Choice(&[
-        ("auto", "@choice.auto"), APEX, ("dlss", "DLSS"), ("ffx", "FFX"), ("fsr22", "FSR 2.2"),
+        ("auto", "@choice.auto"), APEX, ("dlss", "DLSS"), ("ffx", "FSR 3 / FSR 4"), ("fsr22", "FSR 2.2"),
         ("fsr21", "FSR 2.1"), ("xess", "XeSS"),
     ])),
     opti("dx11", "Upscalers", "Dx11Upscaler", Control::Choice(&[
@@ -490,6 +499,8 @@ pub const FIELDS: &[Field] = &[
         ("auto", "@choice.auto"), APEX, ("fsr21", "fsr21"), ("fsr22", "fsr22"), ("ffx", "ffx"), ("xess", "xess"),
         ("fsr21_12", "fsr21_12"), ("ffx_12", "ffx_12"), ("dlss", "DLSS"),
     ])),
+    // The package ships with these off: ANR then only answers to DLSS.
+    opti("fsr_input", "Inputs", "EnableFfxInputs", Control::Toggle { on: "true", off: "false" }),
     opti("fg_input", "FrameGen", "FGInput", Control::Choice(&[
         ("auto", "@choice.auto"), ("nofg", "nofg"), ("dlssg", "dlssg"), ("nvngxfg", "nvngxfg"), ("fsrfg", "fsrfg"),
         ("upscaler", "upscaler"), ("fsrfg30", "fsrfg30"), ("xefg", "xefg"),
@@ -502,12 +513,56 @@ pub const FIELDS: &[Field] = &[
         ("auto", "@choice.auto"), ("None", "@choice.nothing"), APEX, ("Nukems", "Nukems"), ("Arturs", "Arturs"),
         ("FFX", "FFX"), ("Combo", "Combo"),
     ])),
-    opti("fps_limit", "Framerate", "FramerateLimit", Control::Slider { min: 0., max: 360., step: 1. }),
+    opti("depth_copy", "NvngxFG", "MakeDepthCopy", Control::Toggle { on: "true", off: "false" }),
+    opti("own_dlss", "NvApi", "DisableOTA", Control::Toggle { on: "true", off: "false" }),
+    opti("unreal_dx12", "Spoofing", "UEIntelAtomics", Control::Toggle { on: "true", off: "false" }),
     opti("sharpness_override", "Sharpness", "OverrideSharpness", Control::Toggle { on: "true", off: "false" }),
     opti("sharpness", "Sharpness", "Sharpness", Control::Slider { min: 0., max: 1., step: 0.05 }),
 ];
 
 impl Field {
+    /// Whether the option means something on a card of this PCI vendor.
+    pub fn suits(&self, vendor: Option<u32>) -> bool {
+        match self.id {
+            // AMD's Windows driver may corrupt the depth a game shares: no other card needs the copy.
+            "depth_copy" => vendor == Some(gpu::AMD),
+            // It falls back to NVIDIA's own DLSS.
+            "fallback" => vendor.is_none_or(|v| v == gpu::NVIDIA),
+            // Only NVIDIA's driver downloads other versions of DLSS.
+            "own_dlss" => vendor == Some(gpu::NVIDIA),
+            // Unreal Engine needs 64-bit atomics, which Intel's driver only turns on for a program that asks.
+            "unreal_dx12" => vendor == Some(gpu::INTEL),
+            _ => true,
+        }
+    }
+
+    /// The same for one choice of the option.
+    pub fn offers(&self, choice: &str, vendor: Option<u32>) -> bool {
+        let only = match choice {
+            "dlss" => gpu::NVIDIA,
+            // In DirectX 11, XeSS itself only runs on Intel; `xess_12` goes through DirectX 12.
+            "xess" if self.id == "dx11" => gpu::INTEL,
+            // Instructions of Intel's matrix units.
+            "portable-xmx" | "portable-xmx8" => gpu::INTEL,
+            // Frame pacing by AMD's driver.
+            "flipmeter" => gpu::AMD,
+            _ => return true,
+        };
+        vendor.is_none_or(|v| v == only)
+    }
+
+    /// Locale key of the text about the option. On some cards there is more to say.
+    pub fn help(&self, card: Option<&Card>) -> String {
+        let more = match (self.id, card) {
+            // ANR's issue 126: far slower there than DLSS.
+            ("sr", Some(card)) if card.is_rtx_20() => "_rtx_20",
+            // ANR's issue 103: 43 ms of latency became 28 ms. On a Radeon the same can stutter (issue 100).
+            ("fps_limit", Some(card)) if card.vendor != gpu::AMD => "_latency",
+            _ => "",
+        };
+        format!("field.{}.help{more}", self.id)
+    }
+
     pub fn applies_to(&self, kind: InstallKind) -> bool {
         let applies = match self.applies {
             Applies::All => kind != InstallKind::None,
@@ -540,6 +595,10 @@ impl Field {
             }
             // 0 means "no limit", which OptiScaler spells `auto`.
             _ if self.id == "fps_limit" && value == "0" => vec![(self.section, self.key, "auto")],
+            // One switch for every version of FSR.
+            _ if self.id == "fsr_input" => {
+                [self.key, "EnableFsr3Inputs", "EnableFsr2Inputs"].map(|key| (self.section, key, named)).to_vec()
+            }
             _ => vec![(self.section, self.key, named)],
         };
         let mut done: Vec<&Path> = Vec::new();

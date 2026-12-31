@@ -23,7 +23,13 @@ pub enum SelfUpdate {
     Available(Arc<Release>),
     Downloading,
     /// The new `.exe` is in place; this process is still the old one.
-    Installed,
+    Installed(String),
+}
+
+pub(crate) fn notes() -> Result<String, Error> {
+    let url = format!("https://api.github.com/repos/pendiego/anr-companion/releases/tags/v{VERSION}");
+    let release = crate::install::release_json(&url)?;
+    Ok(release["body"].as_str().unwrap_or_default().trim().to_owned())
 }
 
 /// Whether the release `tag` (`v1.2.3`) is above version `than`. Anything else is not.
@@ -87,14 +93,14 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
         let new = exe.with_extension("new");
         release.fetch_file(ASSET, &new)?;
         swap(&exe, &new)?;
-        Ok::<_, Error>(())
+        Ok::<_, Error>(release.tag.clone())
     });
     let state = state.clone();
     cx.spawn(async move |cx| {
         let result = task.await;
         state.update(cx, |state, cx| {
             state.app_update = match result {
-                Ok(()) => SelfUpdate::Installed,
+                Ok(tag) => SelfUpdate::Installed(tag),
                 // Found again by the next check.
                 Err(error) => {
                     log::warn!("updating the app: {error}");

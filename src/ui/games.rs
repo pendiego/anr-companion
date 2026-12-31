@@ -1,10 +1,11 @@
 //! The games page: the list on the left, one game's settings on the right.
 
-use std::{path::Path, sync::atomic::Ordering, time::SystemTime};
+use std::{path::Path, rc::Rc, sync::atomic::Ordering, time::SystemTime};
 
 use gpui::{
-    AnyElement, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
+    prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::{
     Disableable as _, Icon, Sizable as _,
@@ -12,13 +13,14 @@ use gpui_component::{
     input::Input,
     menu::{DropdownMenu as _, PopupMenuItem},
     slider::{SliderEvent, SliderState},
+    v_virtual_list,
 };
 use gpui_kit_assets::IconName;
 use rust_i18n::t;
 
 use super::{
     Menu, hud,
-    material::{self, Knob, Toggle},
+    material::{self, Knob, Liquid, Toggle},
     widgets,
 };
 use crate::{
@@ -83,6 +85,24 @@ fn banner(icon: IconName, text: String) -> gpui::Div {
         .child(div().flex_1().min_w_0().child(text))
 }
 
+/// One line of the games list.
+#[derive(Clone, Copy)]
+enum Row {
+    /// A locale key and how many games follow.
+    Heading(&'static str, usize),
+    /// The games ANR is not for: folded until asked for.
+    Others { count: usize, open: bool },
+    /// The game's place in the state's list.
+    Game(usize),
+}
+
+impl Row {
+    /// The list only draws the rows in view, so it has to know how tall the others are.
+    fn height(self) -> f32 {
+        if matches!(self, Row::Game(_)) { 40. } else { 36. }
+    }
+}
+
 impl Menu {
     pub(super) fn games_page(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.selected.clone().and_then(|id| self.state.read(cx).game(&id).cloned());
@@ -107,12 +127,16 @@ impl Menu {
 
     pub(super) fn game_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let query = self.search.read(cx).value().to_lowercase();
+        let searching = !query.is_empty();
         let state = self.state.read(cx);
         let count = state.games.len();
-        let mut groups: [(&str, Vec<&Game>); 5] =
+        let mut groups: [(&str, Vec<usize>); 5] =
             ["games.running", "games.with_anr", "games.compatible", "games.unverified", "games.other"]
                 .map(|k| (k, Vec::new()));
-        for game in state.games.iter().filter(|g| g.name.to_lowercase().contains(&query)) {
+        for (index, game) in state.games.iter().enumerate() {
+            if searching && !game.name.to_lowercase().contains(&query) {
+                continue;
+            }
             let group = if state.running.contains(&game.id) {
                 0
             } else if game.kind != InstallKind::None {
@@ -124,82 +148,49 @@ impl Menu {
                     _ => 4,
                 }
             };
-            groups[group].1.push(game);
+            groups[group].1.push(index);
         }
-        let rows: Vec<(&str, Vec<(String, String)>)> = groups
-            .into_iter()
-            .filter(|(_, games)| !games.is_empty())
-            .map(|(key, games)| (key, games.iter().map(|g| (g.id.clone(), g.name.clone())).collect()))
-            .collect();
-        let searching = !query.is_empty();
+        let mut rows = Vec::with_capacity(count + groups.len());
+        for (key, games) in groups.into_iter().filter(|(_, games)| !games.is_empty()) {
+            let others = key == "games.other";
+            let open = !others || self.show_others || searching;
+            rows.push(if others { Row::Others { count: games.len(), open } } else { Row::Heading(key, games.len()) });
+            if open {
+                rows.extend(games.into_iter().map(Row::Game));
+            }
+        }
 
+        let nothing = !self.over_game && searching && rows.is_empty();
         let liquid = self.liquid("game");
-        let mut list = div()
-            .id("game-list")
+        let (rows, scroll) = (Rc::new(rows), self.list_scroll.offset().y);
+        let sizes = Rc::new(rows.iter().map(|row| size(px(0.), px(row.height()))).collect::<Vec<_>>());
+        let list = div()
+            .id("games")
             .relative()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
             // Scrolling clips: leave room for the drop's shadow.
             .mx(px(-8.))
-            .px(px(8.))
-            .child(liquid.body("game", &self.scene, 14.));
-        if !self.over_game && searching && rows.is_empty() {
-            list = list.child(widgets::caption(t!("games.no_match").into_owned()).p(px(12.)));
-        }
-        let mut row = 0usize;
-        for (key, games) in rows {
-            let others = key == "games.other";
-            let open = !others || self.show_others || searching;
-            let title = t!(key).into_owned();
-            list = if others {
-                list.child(
-                    widgets::ghost("others", false, cx)
-                        .h(px(36.))
-                        .justify_start()
-                        .rounded(px(12.))
-                        .icon(if open { IconName::ChevronDown } else { IconName::ChevronRight })
-                        .label(format!("{title} ({})", games.len()))
-                        .on_click(cx.listener(|menu, _, _, cx| {
-                            menu.show_others = !menu.show_others;
-                            cx.notify();
-                        })),
-                )
-            } else {
-                list.child(
-                    widgets::heading(title)
-                        .px(px(12.))
-                        .pt(px(12.))
-                        .pb(px(4.))
-                        .when(!self.over_game, |d| {
-                            d.flex().items_center().justify_between().child(widgets::caption(games.len().to_string()))
-                        }),
-                )
-            };
-            if !open {
-                continue;
-            }
-            for (id, name) in games {
-                row += 1;
-                let selected = self.selected.as_deref() == Some(id.as_str());
-                list = list.child(
-                    div().relative().flex_none().when(selected, |d| d.child(liquid.mark())).child(
-                        widgets::ghost(("game", row), false, cx)
-                            .h(px(40.))
-                            .w_full()
-                            .rounded(px(14.))
-                            .aria_selected(selected)
-                            .accessibility_label(name.clone())
-                            .when(!self.over_game, |b| b.tooltip(name.clone()))
-                            .child(div().w_full().min_w_0().px(px(4.)).truncate().child(name))
-                            .on_click(cx.listener(move |menu, _, _, cx| menu.select(id.clone(), cx))),
-                    ),
-                );
-            }
-        }
+            .overflow_hidden()
+            // Rows out of view do not exist, so Tab stops at the list and the arrows move through it.
+            .track_focus(&self.list_focus)
+            .on_key_down({
+                let rows = rows.clone();
+                cx.listener(move |menu, event: &KeyDownEvent, window, cx| menu.walk_list(&rows, event, window, cx))
+            })
+            // Moves with the rows, so the drop stays on its own.
+            .child(div().absolute().top(scroll).left_0().size_full().child(liquid.body("game", &self.scene, 14.)))
+            .child(
+                v_virtual_list(cx.entity(), "game-list", sizes, move |menu, visible, window, cx| {
+                    visible.map(|at| menu.game_row(at, rows[at], &liquid, window, cx)).collect()
+                })
+                .track_scroll(&self.list_scroll)
+                .gap(px(4.))
+                .px(px(8.)),
+            )
+            .when(nothing, |d| {
+                d.child(widgets::caption(t!("games.no_match").into_owned()).absolute().top_0().p(px(12.)))
+            });
         div()
             .flex_none()
             .w(px(260.))
@@ -233,6 +224,89 @@ impl Menu {
             .into_any_element()
     }
 
+    fn game_row(&mut self, at: usize, row: Row, liquid: &Liquid, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let index = match row {
+            Row::Heading(key, count) => {
+                return widgets::heading(t!(key).into_owned())
+                    .w_full()
+                    .px(px(12.))
+                    .pt(px(12.))
+                    .pb(px(4.))
+                    .when(!self.over_game, |d| {
+                        d.flex().items_center().justify_between().child(widgets::caption(count.to_string()))
+                    })
+                    .into_any_element();
+            }
+            Row::Others { count, open } => {
+                return widgets::ghost("others", false, cx)
+                    .w_full()
+                    .h(px(row.height()))
+                    .justify_start()
+                    .rounded(px(12.))
+                    .icon(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+                    .label(format!("{} ({count})", t!("games.other")))
+                    .on_click(cx.listener(|menu, _, _, cx| {
+                        menu.show_others = !menu.show_others;
+                        cx.notify();
+                    }))
+                    .into_any_element();
+            }
+            Row::Game(index) => index,
+        };
+        let game = &self.state.read(cx).games[index];
+        let (id, name) = (game.id.clone(), SharedString::from(game.name.clone()));
+        let selected = self.selected.as_ref() == Some(&id);
+        let focused = selected && self.list_focus.is_focused(window) && window.last_input_was_keyboard();
+        div()
+            .relative()
+            .w_full()
+            .when(selected, |d| d.child(liquid.mark()))
+            .child(
+                widgets::ghost(("game", at), false, cx)
+                    .h(px(row.height()))
+                    .w_full()
+                    .rounded(px(14.))
+                    .tab_stop(false)
+                    .aria_selected(selected)
+                    .accessibility_label(name.clone())
+                    .when(!self.over_game, |b| b.tooltip(name.clone()))
+                    .child(div().w_full().min_w_0().px(px(4.)).truncate().child(name))
+                    .on_click(cx.listener(move |menu, _, window, cx| {
+                        menu.list_focus.focus(window, cx);
+                        menu.select(id.clone(), cx)
+                    })),
+            )
+            .when(focused, |d| {
+                d.child(div().absolute().inset_0().rounded(px(14.)).border_2().border_color(theme::TEXT))
+            })
+            .into_any_element()
+    }
+
+    /// Up and down pick the game before or after the selected one.
+    fn walk_list(&mut self, rows: &[Row], event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let games = &self.state.read(cx).games;
+        let id = |at: usize| match rows[at] {
+            Row::Game(index) => games.get(index).map(|g| &g.id),
+            _ => None,
+        };
+        let here = (0..rows.len()).find(|&at| self.selected.is_some() && id(at) == self.selected.as_ref());
+        let next = match event.keystroke.key.as_str() {
+            "up" => (0..here.unwrap_or(0)).rev().find(|&at| id(at).is_some()),
+            "down" => (here.map_or(0, |at| at + 1)..rows.len()).find(|&at| id(at).is_some()),
+            _ => return,
+        };
+        let picked = next.and_then(id).cloned();
+        cx.stop_propagation();
+        // Past the last game there is still its group's heading, or the folded group.
+        let edge = if event.keystroke.key == "up" { 0 } else { rows.len().saturating_sub(1) };
+        self.list_scroll.scroll_to_item(next.unwrap_or(edge), ScrollStrategy::Nearest);
+        self.list_focus.focus(window, cx);
+        match picked {
+            Some(id) => self.select(id, cx),
+            None => cx.notify(),
+        }
+    }
+
     fn game_detail(&mut self, game: &Game, cx: &mut Context<Self>) -> AnyElement {
         let state = self.state.read(cx);
         let running = state.running.contains(&game.id);
@@ -244,7 +318,18 @@ impl Menu {
         let accent = theme::accent(state.config.hud.accent);
         let installed = game.kind != InstallKind::None;
         let compat = state.compat(&game.id);
-        let problem = compat_problem(compat, installed);
+        let problem = compat_problem(compat, installed).or_else(|| {
+            let least = state.card.as_ref()?.least()?;
+            Some(t!("card.old", least = least).into_owned())
+        });
+        let vendor = state.card.as_ref().map(|card| card.vendor);
+        let generates = matches!(self.values.get("fg").and_then(|v| v.as_deref()), Some("1" | APEX));
+        // The driver may have settings for each game: what it said is about the one that is running.
+        let clash = (installed && generates && (current || state.current.is_none()))
+            .then(|| state.driver.clashes.join(" + "))
+            .filter(|clashes| !clashes.is_empty())
+            .zip(state.card.as_ref())
+            .map(|(clashes, card)| t!("driver.clash", what = clashes, app = card.software()).into_owned());
 
         let status = if running {
             "game.running"
@@ -324,7 +409,7 @@ impl Menu {
             let id = game.id.clone();
             let note = match compat {
                 _ if game.anti_cheat => Some("game.anti_cheat"),
-                Compat::Works if game.has_dlss => Some("compat.works"),
+                Compat::Works if game.has_dlss && problem.is_none() => Some("compat.works"),
                 Compat::Unknown => Some("compat.unknown"),
                 _ => None,
             };
@@ -363,12 +448,17 @@ impl Menu {
                     .child(widgets::caption(label).truncate())
                     .child(widgets::title(value).text_size(px(22.)).font_features(theme::tabular()).truncate())
             };
+            let (fps, name) = m.fps().unzip();
+            let name = match m.fps_real.filter(|_| m.fps_shown.is_some() && !self.over_game) {
+                Some(real) => t!("metric.fps_both", real = format!("{real:.0}")),
+                None => t!(name.unwrap_or("metric.fps_real")),
+            };
             body = body.child(
                 (if self.over_game { div().flex() } else { widgets::card().flex_row() })
                     .flex_none()
                     .flex_wrap()
                     .gap(px(8.))
-                    .child(metric(t!("metric.fps_real").into_owned(), value(m.fps_real, 0), IconName::Activity))
+                    .child(metric(name.into_owned(), value(fps, 0), IconName::Activity))
                     .child(metric(t!("metric.cost").into_owned(), format!("{} ms", value(m.anr_ms(), 1)), IconName::Timer))
                     .child(metric(t!("metric.multiplier").into_owned(), m.multiplier.map_or_else(|| "—".to_owned(), |k| format!("{k}X")), IconName::Copy))
                     .child(metric(
@@ -378,7 +468,13 @@ impl Menu {
                         ),
                         hud::height(m.output),
                         IconName::Monitor,
-                    )),
+                    ))
+                    .when_some(m.load.percent, |d, percent| {
+                        // Five cards over the game leave no room for the rest.
+                        let heat = m.load.heat().filter(|_| !self.over_game);
+                        let name = heat.map_or_else(|| "GPU".to_owned(), |heat| format!("GPU · {heat}"));
+                        d.child(metric(name, format!("{percent}%"), IconName::Gpu))
+                    }),
             );
             if let Some(reason) = m.warning.as_ref().filter(|_| problem.is_none()) {
                 body = body.child(
@@ -403,7 +499,8 @@ impl Menu {
 
         if installed {
             for group in Group::ALL {
-                let fields: Vec<&'static Field> = game::fields(game.kind).filter(|f| f.group == group).collect();
+                let fields: Vec<&'static Field> =
+                    game::fields(game.kind).filter(|f| f.group == group && f.suits(vendor)).collect();
                 if fields.is_empty() {
                     continue;
                 }
@@ -413,36 +510,48 @@ impl Menu {
                     _ => None,
                 };
                 let name = widgets::tr(&format!("group.{}", group.id()));
-                let mut card = widgets::card().flex_none();
-                card = match open {
-                    None => card.child(widgets::heading(name).when(!self.over_game, |d| {
-                        d.text_color(theme::TEXT).text_size(px(16.)).pb(px(8.))
-                    })),
-                    Some(open) => card.child(
-                        widgets::ghost(("group", group as usize), false, cx)
-                            .h(px(36.))
-                            .justify_start()
-                            .rounded(px(12.))
-                            .icon(if open { IconName::ChevronDown } else { IconName::ChevronRight })
-                            .label(name)
-                            .on_click(cx.listener(move |menu, _, _, cx| {
-                                let flag = if group == Group::Advanced { &mut menu.open_advanced } else { &mut menu.open_opti };
-                                *flag = !*flag;
-                                cx.notify();
-                            })),
-                    ),
-                };
-                if open != Some(false) {
+                let heading = widgets::heading(name.clone())
+                    .when(!self.over_game, |d| d.text_color(theme::TEXT).text_size(px(16.)));
+                let Some(open) = open else {
+                    let mut card = widgets::card().flex_none().child(heading.when(!self.over_game, |d| d.pb(px(8.))));
                     for field in fields {
-                        if !self.over_game {
-                            card = card.child(div().flex_none().h(px(1.)).bg(theme::CARD_TOP));
-                        }
-                        card = card.child(self.field_row(&game.id, field, cx));
+                        card = card.children(self.divided_row(&game.id, field, cx));
+                    }
+                    body = body.child(card);
+                    continue;
+                };
+                // The header is the card's whole top, so the light under the pointer fills the glass to its rim.
+                let mut card = widgets::card().flex_none().p(px(0.)).child(
+                    widgets::ghost(("group", group as usize), false, cx)
+                        .w_full()
+                        .h(px(52.))
+                        .px(px(16.))
+                        .rounded(px(18.))
+                        .when(open, |b| b.rounded_b(px(0.)))
+                        .accessibility_label(name)
+                        .aria_expanded(open)
+                        .child(
+                            div().w_full().flex().items_center().justify_between().child(heading).child(
+                                Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+                                    .size(px(16.))
+                                    .text_color(theme::MUTED),
+                            ),
+                        )
+                        .on_click(cx.listener(move |menu, _, _, cx| {
+                            let flag = if group == Group::Advanced { &mut menu.open_advanced } else { &mut menu.open_opti };
+                            *flag = !*flag;
+                            cx.notify();
+                        })),
+                );
+                if open {
+                    let mut rows = div().flex().flex_col().px(px(16.)).pb(px(16.));
+                    for field in fields {
+                        rows = rows.children(self.divided_row(&game.id, field, cx));
                     }
                     if group == Group::OptiScaler
                         && let Some(path) = self.layout.opti.clone()
                     {
-                        card = card.child(
+                        rows = rows.child(
                             div().pt(px(8.)).flex().child(
                                 widgets::plate("open-opti", false, 36., cx, |button| {
                                     button
@@ -453,6 +562,7 @@ impl Menu {
                             ),
                         );
                     }
+                    card = card.child(rows);
                 }
                 body = body.child(card);
             }
@@ -523,6 +633,7 @@ impl Menu {
             .gap(px(16.))
             .child(header)
             .when_some(problem, |d, text| d.child(banner(IconName::TriangleAlert, text)))
+            .when_some(clash, |d, text| d.child(banner(IconName::TriangleAlert, text)))
             .when(restart, |d| {
                 d.child(banner(IconName::Info, t!("game.restart").into_owned()))
             })
@@ -590,10 +701,16 @@ impl Menu {
         self.reload(cx);
     }
 
+    /// A field's row, under a hairline in the desktop window.
+    fn divided_row(&mut self, id: &str, field: &'static Field, cx: &mut Context<Self>) -> [AnyElement; 2] {
+        let line = div().flex_none().when(!self.over_game, |d| d.h(px(1.)).bg(theme::CARD_TOP));
+        [line.into_any_element(), self.field_row(id, field, cx).into_any_element()]
+    }
+
     fn field_row(&mut self, id: &str, field: &'static Field, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let value = self.values.get(field.id).cloned().flatten();
         let name = widgets::tr(&format!("field.{}.label", field.id));
-        let help = widgets::tr(&format!("field.{}.help", field.id));
+        let help = widgets::tr(&field.help(self.state.read(cx).card.as_ref()));
         let id = id.to_owned();
         let switch = |checked: bool, on: &'static str, off: &'static str, id: String, cx: &mut Context<Self>| {
             let menu = cx.entity().downgrade();
@@ -614,6 +731,7 @@ impl Menu {
                 let menu = cx.entity().downgrade();
                 // ANR 1.0 has no upscaler to pick.
                 let no_apex = field.section == Some("Upscalers") && self.layout.is_beta();
+                let vendor = self.state.read(cx).card.as_ref().map(|card| card.vendor);
                 widgets::plate(field.id, false, 36., cx, |button| {
                     button
                         .min_w(px(160.))
@@ -621,7 +739,9 @@ impl Menu {
                         .dropdown_caret(true)
                         .accessibility_label(name.clone())
                         .dropdown_menu(move |mut popup, _, _| {
-                            for &(option, text) in options.iter().filter(|o| !(no_apex && o.0 == APEX)) {
+                            for &(option, text) in options.iter().filter(|o| {
+                                !(no_apex && o.0 == APEX) && (field.offers(o.0, vendor) || value.as_deref() == Some(o.0))
+                            }) {
                                 let (menu, id) = (menu.clone(), id.clone());
                                 popup = popup.item(
                                     PopupMenuItem::new(label(text))
