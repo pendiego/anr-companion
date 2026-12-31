@@ -107,6 +107,9 @@ game.play:
 game.launch_failed:
   en: "Could not start the game. Check the executable folder."
   pt-BR: "Não foi possível iniciar o jogo. Confira a pasta do executável."
+game.no_runner:
+  en: "Install umu-launcher or Wine to start this game from here, or open it in its own launcher."
+  pt-BR: "Instale o umu-launcher ou o Wine para abrir este jogo por aqui, ou use o launcher dele."
 game.running:
   en: "Running"
   pt-BR: "Rodando"
@@ -395,12 +398,27 @@ warning.dlss_off:
 warning.dlss_hidden:
   en: "it is loaded, but DLSS is off. Turn on DLSS in the game's graphics settings. If it is not there, turn on “Use the game's FSR” in the OptiScaler settings below"
   pt-BR: "ele foi carregado, mas o DLSS está desligado. Ligue o DLSS nas opções gráficas do jogo. Se não houver, ligue “Usar o FSR do jogo” nas opções do OptiScaler abaixo"
+warning.dlss_hidden_linux:
+  en: "it is loaded, but DLSS is off. Turn on DLSS in the game's graphics settings. If it is not there, add PROTON_FORCE_NVAPI=1 %command% to the launch options, or turn on “Use the game's FSR” below"
+  pt-BR: "ele foi carregado, mas o DLSS está desligado. Ligue o DLSS nas opções gráficas do jogo. Se não houver, coloque PROTON_FORCE_NVAPI=1 %command% nas opções de inicialização, ou ligue “Usar o FSR do jogo” abaixo"
+warning.override:
+  en: "Proton kept it out. Close the game, wait a few seconds and open it again"
+  pt-BR: "o Proton não deixou o ANR entrar. Feche o jogo, espere alguns segundos e abra de novo"
 warning.anti_cheat:
   en: "this game's anti-cheat keeps it out"
   pt-BR: "o anti-cheat deste jogo impede"
+launch.help:
+  en: "Open the game once so the app can finish the setup. Or add this to its launch options:"
+  pt-BR: "Abra o jogo uma vez para o app terminar a configuração. Ou coloque isto nas opções de inicialização dele:"
+launch.copy:
+  en: "Copy"
+  pt-BR: "Copiar"
 driver.clash:
   en: "For smooth motion with ANR, turn this off in %{app}: %{what}."
   pt-BR: "Para o movimento ficar suave com o ANR, desligue no %{app}: %{what}."
+driver.clash_linux:
+  en: "For smooth motion with ANR, remove this from the game's launch options: %{what}"
+  pt-BR: "Para o movimento ficar suave com o ANR, tire isto das opções de inicialização do jogo: %{what}"
 card.old:
   en: "ANR is not made for this graphics card, which is too old. It needs at least: %{least}."
   pt-BR: "O ANR não foi feito para esta placa de vídeo, que é antiga demais. O mínimo é: %{least}."
@@ -546,11 +564,29 @@ preferences.system:
   en: "System"
   pt-BR: "Do sistema"
 preferences.autostart:
-  en: "Start with Windows"
-  pt-BR: "Iniciar com o Windows"
+  en: "Start with the system"
+  pt-BR: "Iniciar com o sistema"
 preferences.autostart_help:
   en: "Opens straight to the tray."
   pt-BR: "Abre direto na bandeja."
+preferences.send_errors:
+  en: "Send error reports"
+  pt-BR: "Enviar relatórios de erro"
+preferences.send_errors_help:
+  en: "Optional, and off until you turn it on. Sends the error, your system and your card, without your name, folders or games."
+  pt-BR: "Opcional, e desligado até você ligar. Envia o erro, o seu sistema e a sua placa, sem o seu nome, pastas ou jogos."
+preferences.reports:
+  en: "Error reports"
+  pt-BR: "Relatórios de erro"
+preferences.reports_what:
+  en: "What is sent"
+  pt-BR: "O que é enviado"
+preferences.reports_open:
+  en: "See the reports from this PC"
+  pt-BR: "Ver os relatórios deste PC"
+preferences.reports_none:
+  en: "No reports on this PC"
+  pt-BR: "Nenhum relatório neste PC"
 preferences.version:
   en: "Latest ANR version"
   pt-BR: "Versão do ANR disponível"
@@ -677,6 +713,9 @@ error.save:
 error.permission:
   en: "No permission to write in this folder. Run ANR Companion as administrator."
   pt-BR: "Sem permissão para gravar nesta pasta. Abra o ANR Companion como administrador."
+error.permission_linux:
+  en: "No permission to write in this folder. Check who owns it."
+  pt-BR: "Sem permissão para gravar nesta pasta. Confira quem é o dono dela."
 error.config:
   en: "The settings file was invalid and was kept as config.invalid.toml."
   pt-BR: "O arquivo de configuração estava inválido e foi guardado como config.invalid.toml."

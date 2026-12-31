@@ -257,26 +257,37 @@ pub fn verify_and_extract(zip: &Path, expected: &str, dest: &Path) -> Result<(),
     Ok(())
 }
 
-/// Runs `install.ps1` or `uninstall.ps1` of an extracted package, windowless.
+/// Runs `install` or `uninstall` of an extracted package, windowless: the `.ps1` on Windows, the `.sh` elsewhere.
 /// The scripts back up, keep the user's `.ini` and refuse a running game. `proxy` is the name OptiScaler takes.
 pub fn run_script(package: &Path, script: &str, exe_dir: &Path, proxy: Option<&str>) -> Result<(), Error> {
-    let mut command = Command::new("powershell");
-    command
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(package.join(script))
-        .arg("-Game")
-        .arg(exe_dir);
-    if let Some(proxy) = proxy {
-        command.args(["-Proxy", proxy]);
-    }
     #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
+    let mut command = {
+        let mut command = Command::new("powershell");
+        command
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(package.join(format!("{script}.ps1")))
+            .arg("-Game")
+            .arg(exe_dir);
+        if let Some(proxy) = proxy {
+            command.args(["-Proxy", proxy]);
+        }
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = Command::new("sh");
+        command.arg(package.join(format!("{script}.sh"))).arg(exe_dir).args(proxy);
+        command
+    };
     let output = command.output()?;
     if output.status.success() {
-        Ok(())
-    } else {
-        Err(Error::Script(String::from_utf8_lossy(&output.stderr).trim().to_owned()))
+        return Ok(());
     }
+    // The shell scripts say what went wrong on stdout.
+    let said = [&output.stderr, &output.stdout].map(|text| String::from_utf8_lossy(text).trim().to_owned());
+    let [errors, printed] = said;
+    Err(Error::Script(if errors.is_empty() { printed } else { errors }))
 }
 
 /// What to change in one game.
@@ -316,12 +327,12 @@ impl Plan {
             .into_iter()
             .partition(|(dir, kind, _)| new.is_none() || (dir.as_path() == exe_dir && kind.is_optiscaler()));
         for (dir, _, folder) in &before {
-            run_script(folder, "uninstall.ps1", dir, None)?;
+            run_script(folder, "uninstall", dir, None)?;
         }
         let Some((package, proxy, (tag, folder))) = new else { return Ok(None) };
-        run_script(&folder, "install.ps1", exe_dir, proxy)?;
+        run_script(&folder, "install", exe_dir, proxy)?;
         for (dir, _, folder) in &after {
-            run_script(folder, "uninstall.ps1", dir, None)?;
+            run_script(folder, "uninstall", dir, None)?;
         }
 
         let kind = game::install_kind(exe_dir);
@@ -345,7 +356,10 @@ pub fn update(package: &Path, kind: InstallKind, exe_dir: &Path, installed: Opti
         .flatten()
         .map(|e| e.path().join("game/OptiScaler.ini"))
         .find(|p| p.is_file());
-    replace(kind, exe_dir, stock.as_deref(), || run_script(package, "install.ps1", exe_dir, None))
+    // The shell script would move OptiScaler to `dxgi.dll` and leave the old copy; the `.ps1` reads the record.
+    let proxy = game::entry(exe_dir, kind)
+        .filter(|_| cfg!(not(windows)) && matches!(kind, InstallKind::OptiScaler | InstallKind::BetaOptiScaler));
+    replace(kind, exe_dir, stock.as_deref(), || run_script(package, "install", exe_dir, proxy.as_deref()))
 }
 
 /// Runs `install` over an existing install. If it fails, every file goes back to how it was.

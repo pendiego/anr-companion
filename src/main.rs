@@ -14,7 +14,8 @@ use std::{
 use anr_companion::{
     config::{Config, Position},
     game,
-    platform::{self, Capture, Driver, Shell, ShellEvent, TrayLabels},
+    platform::{self, APP_ID, Capture, Driver, Shell, ShellEvent, TrayLabels},
+    report,
     selfupdate,
     state::AppState,
     theme,
@@ -23,7 +24,8 @@ use anr_companion::{
 };
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Bounds, DisplayId, Entity, QuitMode, Size, TitlebarOptions,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, point, px, size,
+    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowHandle, WindowKind, WindowOptions, point, px,
+    size,
 };
 use gpui_component::{Root, TitleBar, WindowExt as _};
 use rust_i18n::t;
@@ -51,6 +53,7 @@ struct HudWindow {
 #[derive(PartialEq)]
 struct HudPlacement {
     display: Option<DisplayId>,
+    area: Option<Bounds<gpui::Pixels>>,
     size: Size<gpui::Pixels>,
     position: Position,
 }
@@ -123,9 +126,12 @@ impl Controller {
         self.scanned = None;
         let display = self.game_window.and_then(platform::display_of);
         let screen = display.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display());
-        let options = if over_game && let Some(screen) = &screen {
+        // On Linux a display is every monitor: the windows go on the game's.
+        let area = screen.as_ref().map(|screen| platform::area(self.game_window, screen.bounds()));
+        let options = if over_game && let (Some(screen), Some(area)) = (&screen, area) {
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(screen.bounds())),
+                window_bounds: Some(WindowBounds::Windowed(area)),
+                app_id: Some(APP_ID.into()),
                 titlebar: None,
                 kind: WindowKind::PopUp,
                 is_movable: false,
@@ -137,8 +143,16 @@ impl Controller {
                 ..Default::default()
             }
         } else {
+            let wanted = size(px(1200.), px(800.));
+            let bounds = area.map_or_else(
+                || Bounds::centered(None, wanted, cx),
+                |area| Bounds::centered_at(area.center(), wanted),
+            );
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1200.), px(800.)), cx))),
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                app_id: Some(APP_ID.into()),
+                // The title bar we draw hides its buttons when the window manager draws one too.
+                window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
                 titlebar: Some(TitlebarOptions {
                     title: Some(t!("app.name").into_owned().into()),
                     ..TitleBar::title_bar_options()
@@ -191,7 +205,12 @@ impl Controller {
                     (Ok(handle), Some(menu)) => {
                         menu.handle = Some(handle);
                         cx.activate(true);
-                        let _ = handle.update(cx, |_, window, _| window.activate_window());
+                        let _ = handle.update(cx, |_, window, _| {
+                            window.activate_window();
+                            if over_game {
+                                platform::take_focus(window);
+                            }
+                        });
                     }
                     // Closed before it appeared.
                     (Ok(handle), None) => {
@@ -214,6 +233,13 @@ impl Controller {
         let state = self.state.read(cx);
         let wanted = state.hud_visible().then(|| HudPlacement {
             display: self.game_window.and_then(platform::display_of),
+            // The game may move to another monitor.
+            area: self
+                .game_window
+                .and_then(platform::display_of)
+                .and_then(|id| cx.find_display(id))
+                .or_else(|| cx.primary_display())
+                .map(|screen| platform::area(self.game_window, screen.bounds())),
             size: hud::window_size(&state.metrics, &state.config.hud, Instant::now()),
             position: state.config.hud.position,
         });
@@ -224,11 +250,8 @@ impl Controller {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         }
         let Some(placement) = wanted else { return };
-        let Some(screen) = placement.display.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display())
-        else {
-            return;
-        };
-        let area = screen.bounds();
+        let screen = placement.display.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display());
+        let (Some(screen), Some(area)) = (screen, placement.area) else { return };
         let (h, v) = placement.position.anchor();
         let along = |index: u8, start: gpui::Pixels, length: gpui::Pixels, own: gpui::Pixels| match index {
             // The window carries its own margin.
@@ -249,6 +272,7 @@ impl Controller {
             is_resizable: false,
             is_minimizable: false,
             display_id: Some(screen.id()),
+            app_id: Some(APP_ID.into()),
             // No blur: it would cost GPU for the whole game.
             window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
@@ -424,7 +448,7 @@ fn run(controller: Rc<RefCell<Controller>>, cx: &mut App) {
                     let updating = &state.read(cx).updating;
                     if updating.as_ref().is_none_or(|u| u.progress.load(Ordering::Relaxed) < 1000) {
                         if state.read(cx).restart
-                            && let Err(error) = std::env::current_exe()
+                            && let Err(error) = platform::app_file()
                                 .and_then(|exe| std::process::Command::new(exe).arg("--restarted").spawn())
                         {
                             log::warn!("restart: {error}");
@@ -443,7 +467,7 @@ fn run(controller: Rc<RefCell<Controller>>, cx: &mut App) {
                     controller.check_focus(cx);
                     let current = state.read(cx).current.as_ref().map(|current| current.1);
                     let wanted = controller.menu.is_some() || current.is_some();
-                    let game = current.and_then(|pid| controller.processes.get(&pid)).map(PathBuf::as_path);
+                    let game = current.and_then(|pid| Some((pid, controller.processes.get(&pid)?.as_path())));
                     let reading = controller.driver.as_ref().filter(|_| wanted).map(|driver| driver.poll(game));
                     news = reading.is_some_and(|reading| state.update(cx, |state, _| state.set_driver(reading)));
                 }
@@ -455,6 +479,13 @@ fn run(controller: Rc<RefCell<Controller>>, cx: &mut App) {
                 if tick % 30 == 0 {
                     controller.check_alive(cx);
                     controller.check_modules(cx);
+                    if cfg!(target_os = "linux") && state.read(cx).current.is_none() {
+                        state.update(cx, |state, cx| {
+                            if state.allow_libraries() {
+                                cx.notify();
+                            }
+                        });
+                    }
                     if !controller.quitting {
                         updater::next(&state, cx);
                         selfupdate::next(&state, cx);
@@ -483,6 +514,10 @@ impl log::Log for FileLog {
         {
             let _ = writeln!(file, "{} {}: {}", record.level(), record.target(), record.args());
         }
+        // Only the app's own errors: libraries complain about things that are not failures.
+        if record.level() == log::Level::Error && record.target().starts_with("anr_companion") {
+            report::send("error", &record.args().to_string(), "");
+        }
     }
     fn flush(&self) {}
 }
@@ -498,18 +533,36 @@ fn log_to_file() {
 }
 
 fn main() {
+    // GPUI would run without any window, and without saying so.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("DISPLAY").is_none_or(|display| display.is_empty()) {
+        eprintln!("ANR Companion needs X11 or Xwayland.");
+        std::process::exit(1);
+    }
+    // Before an update can rename the file.
+    let _ = platform::app_file();
     let restarted = std::env::args().any(|a| a == "--restarted");
     let Some(instance) = platform::single_instance(restarted) else { return };
     log_to_file();
+    report::watch_panics();
     selfupdate::clean();
+    #[cfg(target_os = "linux")]
+    platform::install_menu_entry();
     let background = std::env::args().any(|a| a == "--background");
-    gpui_platform::application()
-        .with_quit_mode(QuitMode::Explicit)
+    // Proton games are X11 windows: the overlay has to be one too, also on Wayland.
+    #[cfg(target_os = "linux")]
+    let app = gpui_platform::linux(gpui::WindowingModes::X11);
+    #[cfg(not(target_os = "linux"))]
+    let app = gpui_platform::application();
+    app.with_quit_mode(QuitMode::Explicit)
         .with_assets(gpui_kit_assets::AllAssets)
         .run(move |cx| {
             gpui_component::init(cx);
             theme::init(cx);
             let card = platform::card();
+            if let Some(card) = &card {
+                report::set_card(card);
+            }
             let driver = card.clone().map(Driver::start);
             let state = cx.new(|_| {
                 let mut state = AppState::new(Config::default_path());

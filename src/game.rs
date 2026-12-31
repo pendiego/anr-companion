@@ -179,9 +179,18 @@ fn addon_dir(exe_dir: &Path, beta: bool) -> Option<PathBuf> {
 /// Every process and its executable. Takes a while: not for the UI thread, and not often.
 pub fn processes() -> Vec<(u32, PathBuf)> {
     let Ok(mut system) = System::new().map_err(|e| log::error!("process list: {e}")) else { return Vec::new() };
-    let exe = ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet);
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, exe);
-    system.processes().iter().filter_map(|(pid, p)| Some((pid.as_u32(), p.exe()?.to_owned()))).collect()
+    // Linux would list every thread as a process of its own.
+    let what = ProcessRefreshKind::nothing().without_tasks().with_exe(UpdateKind::OnlyIfNotSet);
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, what);
+    let exe = |pid: u32, process: &sysinfo::Process| {
+        // Under Wine the process is Wine: the platform knows which `.exe` it runs.
+        #[cfg(target_os = "linux")]
+        let (exe, _) = (crate::platform::exe_of(pid), process);
+        #[cfg(not(target_os = "linux"))]
+        let exe = process.exe().map(Path::to_owned);
+        Some((pid, exe?))
+    };
+    system.processes().iter().filter_map(|(pid, p)| exe(pid.as_u32(), p)).collect()
 }
 
 /// Whether anything in a game's folder is running.
@@ -301,6 +310,9 @@ pub fn discover(manual: &[(String, PathBuf, Option<PathBuf>)]) -> Vec<Game> {
                     continue;
                 }
                 let root = library.resolve_app_dir(&app);
+                // Processes show resolved paths, and `~/.steam` is made of links.
+                #[cfg(target_os = "linux")]
+                let root = fs::canonicalize(&root).unwrap_or(root);
                 let game = Game::inspect(Some(format!("steam:{}", app.app_id)), name, root, None, false);
                 games.extend(game);
             }

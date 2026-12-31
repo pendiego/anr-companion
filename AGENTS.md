@@ -1,6 +1,6 @@
 # ANR Companion
 
-A Windows app in Rust and GPUI. It installs Apex Neural Rendering (ANR) in games, edits its settings and shows an overlay while a game runs. ANR itself is closed source and made by Apex Compute: this project is independent of it.
+A Windows and Linux app in Rust and GPUI. It installs Apex Neural Rendering (ANR) in games, edits its settings and shows an overlay while a game runs. ANR itself is closed source and made by Apex Compute: this project is independent of it.
 
 `README.md` tells what the app does for its users. Every file in `src/` starts with a `//!` that tells what it is for: read those before you open a whole file.
 
@@ -20,6 +20,12 @@ SCREENS=en-1200-games,hud dev/run.sh cargo test --profile dev-fast --test screen
 
 # target/x86_64-pc-windows-msvc/dev-fast/anr-companion.exe
 dev/run.sh cargo xwin build --profile dev-fast --target x86_64-pc-windows-msvc
+
+# The Linux downloads, in target/linux/dist/. A second image, built on the first run
+IMAGE=linux dev/run.sh dev/linux.sh
+
+# The app on a real X server, with a Wine program as the game. Screens in target/screens/linux-*.png
+IMAGE=linux dev/run.sh dev/e2e.sh
 ```
 
 - `dev-fast` is the only profile. Another one costs gigabytes in `target/`.
@@ -30,17 +36,19 @@ dev/run.sh cargo xwin build --profile dev-fast --target x86_64-pc-windows-msvc
 
 - Logic changed: run its tests in `tests/logic.rs`.
 - Interface changed: render the screens and look at the images, in both languages and at the small size. `*-install-dialog.png` differs on every run, because it shows a temporary path.
-- `src/platform.rs` or `src/platform/` changed: build for Windows. The Linux tests do not compile that code.
+- `src/platform.rs` or `src/platform/` changed: build for Windows. The Linux tests do not compile the Windows code.
+- `src/platform/linux/`, focus or window code changed: run `dev/e2e.sh`.
 - The app's window does not open under Wine. Test programs without a window do run there: build them with `cargo xwin test --no-run`.
 - Say what you did not try on a real Windows PC.
 
 ## Rules
 
 - **The `.ini` files own the game options.** Never copy one into the app's own settings. Edit them through `src/ini.rs`, which keeps comments and order.
+- **Nothing about the user leaves the PC except through `src/report.rs`,** which scrubs it and only sends when asked to. `docs/error-reports.md` and its Portuguese copy promise the user what a report has: change them together with it. The reports are in the Sentry project `anr-companion`.
 - **Every write to disk that belongs to the app's state goes through `src/state.rs`.**
 - **Text lives in `locales/app.yml`,** in `en` and `pt-BR`, in that order. A test checks it. Write for a player, not for a programmer.
-- **Windows code lives in `src/platform.rs` and `src/platform/`.** Whatever the rest of the app calls also needs a stand-in in `inert`, or the Linux build breaks.
-- **Load system libraries with `platform::driver::library`,** from System32 only. The app often sits in Downloads, next to who knows what.
+- **System code lives in `src/platform.rs` (Windows) and `src/platform/linux/`.** Whatever the rest of the app calls has to exist in both, with the same signature.
+- **On Windows, load system libraries with `platform::driver::library`,** from System32 only. The app often sits in Downloads, next to who knows what.
 - **Only read the graphics driver.** Never change one of its settings.
 - **Change a game's files only while the game is closed.** In a game with an anti-cheat, change nothing unless the user asks.
 - **Never add ANR's files to this repository or to the `.exe`.** The app downloads the official release.
@@ -53,6 +61,8 @@ dev/run.sh cargo xwin build --profile dev-fast --target x86_64-pc-windows-msvc
 - **ANR has no API.** All live numbers come from its logs, and `src/telemetry.rs` explains each line. Frame counts need super resolution or ray reconstruction. With frame generation alone, the FPS comes every 10 seconds.
 - **The FPS with frame generation is calculated:** real FPS times the multiplier. ANR does not log when generated frames appear.
 - **OptiScaler's FPS limit counts generated frames too.**
+- **Under Wine a process is `wine*`.** `platform::exe_of` finds the `.exe` it runs; never use `sysinfo`'s on Linux.
+- **GPUI has no window system on Linux without the `x11` feature,** and Debian bookworm's Mesa leaves its windows black on Xvfb.
 - **GPUI's version is pinned.** After you change it, run `dev/shaders.sh` and commit `dev/shaders/`.
 
 ## Style

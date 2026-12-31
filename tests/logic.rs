@@ -14,11 +14,13 @@ use anr_companion::{
     gpu::{self, Card, Load, Reading},
     hotkeys::{self, Action, Shortcuts},
     ini::IniFile,
+    report,
     install::{self, Package, Plan},
     state::AppState,
     telemetry::{Metrics, Monitor},
     ui::material,
     updater::Latest,
+    wine,
 };
 use sha2::{Digest, Sha256};
 
@@ -1071,9 +1073,8 @@ fn locales_have_the_same_keys() {
     }
 }
 
-/// The official scripts on a fake game folder. Windows only, run by hand:
-/// `ANR_PACKAGES=<dir with standalone.zip, standalone.sha256, ...> logic.exe --ignored`
-#[cfg(windows)]
+/// The official scripts on a fake game folder. Run by hand, on each system:
+/// `ANR_PACKAGES=<dir with standalone.zip, standalone.sha256, ...> logic --ignored`
 #[test]
 #[ignore = "needs the release packages"]
 fn official_scripts_install_and_uninstall() {
@@ -1083,6 +1084,8 @@ fn official_scripts_install_and_uninstall() {
         ("standalone", InstallKind::Standalone),
         ("optiscaler-full", InstallKind::OptiScaler),
         ("optiscaler-addon", InstallKind::OptiScalerAddon),
+        ("beta-full", InstallKind::BetaOptiScaler),
+        ("beta-addon", InstallKind::BetaAddon),
     ] {
         let t = Temp::new(name);
         let zip = t.file("p.zip", &read(&packages.join(format!("{name}.zip"))));
@@ -1093,50 +1096,80 @@ fn official_scripts_install_and_uninstall() {
         let dir = t.0.join("Fake Game");
         t.file("Fake Game/game.exe", b"MZ");
         let dll = t.file("Fake Game/_nvngx.dll", b"the original dll");
-        if kind == InstallKind::OptiScalerAddon {
+        if matches!(kind, InstallKind::OptiScalerAddon | InstallKind::BetaAddon) {
             t.fixture("Fake Game/OptiScaler.ini", "OptiScaler.ini");
         }
 
-        install::run_script(&package, "install.ps1", &dir, None).unwrap();
+        // OptiScaler under another name, updated and taken out: the folder ends as it began.
+        let began = files(&dir);
+        let proxy = matches!(kind, InstallKind::OptiScaler | InstallKind::BetaOptiScaler).then_some("winmm.dll");
+        install::run_script(&package, "install", &dir, proxy).unwrap();
+        install::update(&package, kind, &dir, None).unwrap();
+        if proxy.is_some() {
+            assert!(dir.join("winmm.dll").is_file() && !dir.join("dxgi.dll").exists(), "{name}");
+        }
+        install::run_script(&package, "uninstall", &dir, None).unwrap();
+        let mut left = files(&dir);
+        // An add-on's scripts edit the `OptiScaler.ini` that was there, and leave it that way.
+        if matches!(kind, InstallKind::OptiScalerAddon | InstallKind::BetaAddon) {
+            let ini = dir.join("OptiScaler.ini");
+            left.insert(ini.clone(), began[&ini].clone());
+        }
+        assert!(left == began, "{name}: {:?}", left.keys().collect::<Vec<_>>());
+
+        install::run_script(&package, "install", &dir, None).unwrap();
         let game = Game::inspect(None, name.into(), dir.clone(), None, true).unwrap();
         assert_eq!(game.kind, kind, "{name}");
         let layout = game.layout();
         let mut saved = Saved::new();
         hotkeys::adopt(game.kind, &layout, &Shortcuts::default(), &mut saved).unwrap();
-        fields(game.kind).find(|f| f.id == "sr").unwrap().write(&layout, "0").unwrap();
-        let sr = IniFile::load(layout.sr.as_ref().unwrap()).unwrap();
-        assert_eq!((sr.get(None, "sr"), sr.get(None, "overlay")), (Some("0"), Some("0")), "{name}");
+        // ANR 1.0 has frame generation only.
+        let ini = layout.sr.as_ref().or(layout.fg.as_ref()).unwrap();
+        let overlay = || IniFile::load(ini).unwrap().get(None, "overlay").map(str::to_owned);
+        assert_eq!(overlay().as_deref(), Some("0"), "{name}");
 
         // Updating keeps every setting, even those the official script resets.
         let fg = fields(game.kind).find(|f| f.id == "fg").unwrap();
         let off = if kind == InstallKind::Standalone { "0" } else { "None" };
         fg.write(&layout, off).unwrap();
-        let library = layout.sr.as_ref().unwrap().with_file_name("path_table.json");
+        let library = ini.with_file_name("path_table.json");
         let shipped = fs::read(&library).ok();
         if shipped.is_some() {
             fs::write(&library, b"an older one").unwrap();
         }
         install::update(&package, kind, &dir, None).unwrap();
         assert_eq!(fg.read(&layout).as_deref(), Some(off), "{name}");
-        let sr = IniFile::load(layout.sr.as_ref().unwrap()).unwrap();
-        assert_eq!((sr.get(None, "sr"), sr.get(None, "overlay")), (Some("0"), Some("0")), "{name}");
+        assert_eq!(overlay().as_deref(), Some("0"), "{name}");
         assert_eq!(fs::read(&library).ok(), shipped, "{name}: files replaced");
 
-        // A loaded library stops the update before anything changes.
+        // A loaded library stops the update before anything changes. Linux has no share modes.
+        #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt as _;
-            let ini = layout.sr.as_ref().unwrap();
             let _in_use = fs::OpenOptions::new().read(true).share_mode(1).open(ini).unwrap();
             let before = read(ini);
             assert!(install::update(&package, kind, &dir, None).is_err());
             assert_eq!(read(ini), before, "{name}");
         }
 
-        install::run_script(&package, "uninstall.ps1", &dir, None).unwrap();
+        install::run_script(&package, "uninstall", &dir, None).unwrap();
         assert_eq!(read(&dll), b"the original dll", "{name}");
         assert_eq!(Game::inspect(None, name.into(), dir, None, true).unwrap().kind, InstallKind::None);
         println!("{name}: installed, configured, updated and uninstalled; _nvngx.dll restored");
     }
+}
+
+/// Every file below a folder, with its content. The app's own `.ini` backups stay on purpose.
+fn files(dir: &std::path::Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    for entry in fs::read_dir(dir).unwrap().flatten() {
+        if entry.path().is_dir() {
+            found.extend(files(&entry.path()));
+        } else if !entry.path().to_string_lossy().ends_with(".companion.bak") {
+            found.insert(entry.path(), fs::read(entry.path()).unwrap());
+        }
+    }
+    found
 }
 
 /// Black on the left half, white on the right.
@@ -1257,7 +1290,209 @@ fn app_updates_only_go_forward() {
     assert!(swap(&exe, &new).is_err());
     assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old");
     std::fs::write(&new, "new").unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     swap(&exe, &new).unwrap();
     assert_eq!(std::fs::read_to_string(&exe).unwrap(), "new");
+    // A download is not executable; the program it replaces was.
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&exe).unwrap().permissions()) & 0o777, 0o755);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_direct3d_11_game_under_wine_is_old_despite_vulkan() {
+    let mut modules: Vec<String> =
+        ["/proton/lib/wine/x86_64-unix/ntdll.so", r"C:\windows\system32\d3d11.dll", "/pfx/system32/vulkan-1.dll"]
+            .map(str::to_owned)
+            .into();
+    assert_eq!(compat::modern_api(&modules), Some(false));
+    modules.push("/pfx/system32/d3d12.dll".into());
+    assert_eq!(compat::modern_api(&modules), Some(true));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_finds_the_program_of_a_process() {
+    let me = std::env::current_exe().unwrap();
+    assert_eq!(anr_companion::platform::exe_of(std::process::id()), Some(me));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shell_script_that_fails_says_why_and_an_update_keeps_the_proxy_name() {
+    let t = Temp::new("sh");
+    let game = t.0.join("Fake Game");
+    fs::create_dir_all(&game).unwrap();
+    t.file("package/install.sh", b"echo \"$2\" > \"$1/proxy\"\n");
+    t.file("package/uninstall.sh", b"echo the game is running\nexit 1\n");
+    let package = t.0.join("package");
+    let failed = install::run_script(&package, "uninstall", &game, None);
+    assert_eq!(failed.unwrap_err().to_string(), "the game is running");
+
+    t.file("Fake Game/OptiScaler/anr_optiscaler_install.json", br#"{"proxy": "winmm.dll"}"#);
+    t.fixture("Fake Game/OptiScaler.ini", "OptiScaler.ini");
+    install::update(&package, InstallKind::OptiScaler, &game, None).unwrap();
+    assert_eq!(fs::read_to_string(game.join("proxy")).unwrap(), "winmm.dll\n");
+}
+
+#[test]
+fn wine_prefixes_learn_the_override_and_forget_it() {
+    let t = Temp::new("prefix");
+    let section = "[Software\\\\Wine\\\\DllOverrides] 1700000000\n\"d3d11\"=\"native\"\n";
+    for before in [format!("WINE REGISTRY Version 2\n\n{section}\n[Software\\\\Zed] 1\n"), "WINE REGISTRY Version 2\n".into()] {
+        let reg = t.file("user.reg", before.as_bytes());
+        assert!(wine::allow(&t.0, "dxgi").unwrap());
+        let after = fs::read_to_string(&reg).unwrap();
+        assert!(after.contains("\n\"dxgi\"=\"native,builtin\"\n"), "{after}");
+        let new: Vec<_> = after.lines().filter(|l| !before.lines().any(|b| b == *l)).collect();
+        assert!(new.iter().all(|l| l.contains("DllOverrides") || l.starts_with("\"dxgi\"")), "{new:?}");
+        assert!(before.lines().all(|l| after.lines().any(|a| a == l)), "{after}");
+        assert!(!wine::allow(&t.0, "dxgi").unwrap());
+        wine::disallow(&t.0, "dxgi").unwrap();
+        if before.contains("DllOverrides") {
+            assert_eq!(fs::read_to_string(&reg).unwrap(), before);
+        }
+    }
+    assert!(wine::named("dxgi=n;winmm,version=n,b", "version") && !wine::named("dxgi=n", "winmm"));
+    assert!(wine::allow(&t.0.join("missing"), "dxgi").is_err(), "no user.reg is made up");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_is_not_blamed_when_wine_was_never_told_about_it() {
+    let t = Temp::new("blocked");
+    exe(&t, "game/game.exe", 10);
+    t.file("game/OptiScaler/anr_optiscaler_install.json", br#"{"proxy": "winmm.dll"}"#);
+    t.file("game/OptiScaler.ini", b"");
+    let mut state = one_game(&t);
+    let exe = t.0.join("game/game.exe");
+    // A process whose environment can be read, and says nothing about Wine.
+    let pid = std::process::id();
+    state.set_processes([(pid, exe.as_path())].into_iter());
+    state.inspect(pid, &exe, &["d3d12.dll".into()], true, true);
+    assert_eq!(state.silence(), "warning.override");
+    assert!(state.config.games.get("g").is_none_or(|g| g.refused.is_empty()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_sensors_come_from_sys_and_fdinfo() {
+    use anr_companion::platform::Meter;
+    let t = Temp::new("sensors");
+    let now = Instant::now();
+    let later = now + Duration::from_secs(2);
+    let write = |path: &str, value: &str| {
+        t.file(path, value.as_bytes());
+    };
+
+    write("amd/gpu_busy_percent", "97\n");
+    write("amd/hwmon/hwmon3/temp1_input", "64000\n");
+    write("amd/hwmon/hwmon3/power1_input", "231000000\n");
+    let mut amd = Meter::new(gpu::AMD, t.0.join("amd"), t.0.join("proc"));
+    assert_eq!(amd.load(1, now), Load { percent: Some(97), celsius: Some(64), watts: Some(231) });
+    let mut none = Meter::new(gpu::AMD, t.0.join("nothing"), t.0.join("proc"));
+    assert_eq!(none.load(1, now), Load::default());
+
+    // i915: nanoseconds, one client behind two descriptors, and a second client.
+    let client = |id: u32, ns: u64| format!("pos:\t0\ndrm-client-id:\t{id}\ndrm-engine-render:\t{ns} ns\n");
+    write("i915/hwmon/hwmon0/temp1_input", "55000");
+    write("i915/hwmon/hwmon0/energy1_input", "1000000");
+    for (fd, id) in [(3, 1), (4, 1), (5, 2)] {
+        write(&format!("proc/7/fdinfo/{fd}"), &client(id, 1_000_000));
+    }
+    let mut intel = Meter::new(gpu::INTEL, t.0.join("i915"), t.0.join("proc"));
+    assert_eq!(intel.load(7, now), Load { percent: None, celsius: Some(55), watts: None }, "one look tells no rate");
+    write("i915/hwmon/hwmon0/energy1_input", "61000000");
+    for (fd, id) in [(3, 1), (4, 1), (5, 2)] {
+        write(&format!("proc/7/fdinfo/{fd}"), &client(id, 501_000_000));
+    }
+    assert_eq!(intel.load(7, later), Load { percent: Some(50), celsius: Some(55), watts: Some(30) });
+    assert_eq!(intel.load(7, later + Duration::from_secs(9)).percent, None, "too old to compare with");
+
+    // xe: cycles against the cycles there were, the second temperature, either energy.
+    let client = |busy: u64, total: u64| {
+        format!("drm-client-id:\t9\ndrm-cycles-rcs:\t{busy}\ndrm-total-cycles-rcs:\t{total}\n")
+    };
+    fs::create_dir_all(t.0.join("drivers/xe")).unwrap();
+    write("xe/hwmon/hwmon1/temp2_input", "70000");
+    write("xe/hwmon/hwmon1/energy2_input", "0");
+    std::os::unix::fs::symlink(t.0.join("drivers/xe"), t.0.join("xe/driver")).unwrap();
+    write("proc/8/fdinfo/3", &client(100, 1000));
+    let mut xe = Meter::new(gpu::INTEL, t.0.join("xe"), t.0.join("proc"));
+    xe.load(8, now);
+    write("xe/hwmon/hwmon1/energy2_input", "90000000");
+    write("proc/8/fdinfo/3", &client(900, 2000));
+    assert_eq!(xe.load(8, later), Load { percent: Some(80), celsius: Some(70), watts: Some(45) });
+}
+
+#[test]
+fn an_error_report_carries_no_folders_or_games() {
+    for (said, sent) in [
+        // Names with quotes, colons and spaces, and what the system said.
+        (r"install: C:\Users\Ana\Baldur's Gate 3: Deluxe\bin\_nvngx.dll: Acesso negado. (os error 5)", "install: <path> (os error 5)"),
+        ("cp: cannot create regular file '/home/ana/Marvel's Spider-Man/x': Permission denied", "cp: cannot create regular file '<path>"),
+        ("updating ANR: timeout (in path:/mnt/d/SteamLibrary/Some Game)", "updating ANR: timeout (in path:<path>"),
+        ("updating ANR: timeout (in steam:1091500)", "updating ANR: timeout (in steam:<id>)"),
+        // What the official scripts print, as PowerShell breaks it.
+        ("close the game first (Cyberpunk2077 is runn\ning); nothing changed\nAt C:\\x.ps1:10", "close the game first"),
+        ("folder not found: C:\n\\Users\\Ana\\Some Game", "folder not found: <path>"),
+        ("no .exe in ~/Games/x. Found nested game .exe folder(s):\nSome Game/bin", "no .exe in <path>"),
+        (r#"panic: Os { path: "C:\\Users\\Ana", code: 5 }"#, r#"panic: Os { path: "<path>"#),
+        (r"cannot open \\server\ana\x or file:///home/ana", r"cannot open <path>"),
+        ("panic: byte index 1 is not a char boundary; it is inside 'é' of `Pokémon`", "panic: byte index 1 is not a char boundary; it is inside 'é' of <text>"),
+        // Nothing to hide.
+        ("get https://github.com/a/b and/or retry: status 403", "get https://github.com/a/b and/or retry: status 403"),
+    ] {
+        assert_eq!(report::scrub(said), sent, "{said}");
+    }
+}
+
+/// Reports are the user's choice: nobody who did not turn them on sends any.
+#[test]
+fn error_reports_are_off_until_the_user_turns_them_on() {
+    let t = Temp::new("reports");
+    let path = t.file("config.toml", b"onboarded = true\nauto_update = false\n");
+    let mut state = AppState::new(path.clone());
+    assert!(!state.config.send_errors && !Config::default().send_errors);
+    assert!(report::send("error", "nobody asked for this", "").is_none());
+    state.set_send_errors(true);
+    assert!(Config::load(&path).0.send_errors);
+    state.set_send_errors(false);
+    assert!(!Config::load(&path).0.send_errors);
+    assert!(report::send("error", "not any more", "").is_none());
+}
+
+#[test]
+fn an_error_report_reaches_the_project_the_address_names() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dsn = format!("http://key@{}/42", server.local_addr().unwrap());
+    let got = std::thread::spawn(move || {
+        let (stream, _) = server.accept().unwrap();
+        let mut stream = BufReader::new(stream);
+        let (mut head, mut length) = (String::new(), 0);
+        loop {
+            let mut line = String::new();
+            stream.read_line(&mut line).unwrap();
+            if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = n.trim().parse().unwrap();
+            }
+            if line.trim().is_empty() {
+                break;
+            }
+            head += &line;
+        }
+        let mut body = vec![0; length];
+        std::io::Read::read_exact(&mut stream, &mut body).unwrap();
+        stream.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+        (head, String::from_utf8(body).unwrap())
+    });
+    report::post(&dsn, &report::event("error", "it broke")).unwrap();
+    let (head, body) = got.join().unwrap();
+    assert!(head.starts_with("POST /api/42/envelope/ ") && head.contains("sentry_key=key"), "{head}");
+    let lines: Vec<serde_json::Value> = body.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!((&lines[1]["type"], &lines[2]["message"]["formatted"]), (&"event".into(), &"it broke".into()));
+    // The address is a blank one, so Sentry does not look the user's up.
+    assert_eq!(lines[2]["user"], serde_json::json!({ "ip_address": "0.0.0.0" }));
+    assert!(lines[2]["server_name"].is_null(), "{body}");
 }

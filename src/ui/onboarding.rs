@@ -15,7 +15,7 @@ use rust_i18n::t;
 
 use super::{
     Menu, Page, hud,
-    material::{self, Motion},
+    material::{self, Motion, Toggle},
     overlay, widgets,
 };
 use crate::{config::Hud, hotkeys, telemetry::Metrics, theme};
@@ -695,7 +695,35 @@ impl Menu {
                     .text_color(theme::MUTED)
                     .child(body.into_owned()),
             )
-            .when(step == 0, |d| d.child(rise(t, words + 0.16).mt(px(20.)).child(self.language_picker(cx))));
+            .when(step == 0, |d| d.child(rise(t, words + 0.16).mt(px(20.)).child(self.language_picker(cx))))
+            // Asked once, off until the user says otherwise.
+            .when(step == LAST, |d| {
+                let state = self.state.clone();
+                let on = state.read(cx).config.send_errors;
+                let toggle = Toggle::new("tour-send-errors", on, t!("preferences.send_errors").into_owned(), {
+                    move |on, _, cx| {
+                        state.update(cx, |state, cx| {
+                            state.set_send_errors(on);
+                            cx.notify();
+                        })
+                    }
+                });
+                let what = widgets::plate("tour-explain-reports", false, 36., cx, |button| {
+                    button
+                        .label(t!("preferences.reports_what").into_owned())
+                        .on_click(|_, window, cx| Self::explain_reports(window, cx))
+                });
+                let choice = rise(t, words + 0.16).mt(px(12.)).flex().items_center().gap(px(12.));
+                d.child(choice.child(toggle.labelled()).child(what)).child(
+                    rise(t, words + 0.2)
+                        .mt(px(4.))
+                        .max_w(px(620.))
+                        .text_center()
+                        .text_size(px(13.))
+                        .text_color(theme::MUTED)
+                        .child(t!("preferences.send_errors_help").into_owned()),
+                )
+            });
 
         let target = tour.next.map_or(step, |(step, _)| step);
         let dots = div()

@@ -18,8 +18,11 @@ cat <<END
 
 ### Downloads
 
-- **App:** \`anr-companion.exe\` — for 64-bit Windows, no installer. Run it from any folder you can write to. It updates itself.
-- **Checksum:** \`SHA256SUMS.txt\` — to check the download.
+- **Windows:** \`anr-companion.exe\` — for 64-bit Windows, no installer. Run it from any folder you can write to. It updates itself.
+- **Linux, AppImage:** \`anr-companion-linux-x86_64.AppImage\` — make it executable and run it. It updates itself.
+- **Linux, program:** \`anr-companion-linux-x86_64\` — the same without the package. It updates itself.
+- **Linux, Flatpak:** \`anr-companion-linux-x86_64.flatpak\` — install it with \`flatpak install --user\`. Download the next one by hand.
+- **Checksums:** \`SHA256SUMS.txt\` — to check the download.
 
 **Full Changelog:** $changes
 END

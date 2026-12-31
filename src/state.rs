@@ -16,9 +16,11 @@ use crate::{
     gpu::{self, Card, Reading},
     hotkeys::{self, Action},
     install::{Package, Plan},
+    report,
     selfupdate::SelfUpdate,
     telemetry::{self, Metrics, Monitor},
     updater::{Latest, Updating},
+    wine,
 };
 
 /// Whether a running game took in the library ANR comes through.
@@ -28,6 +30,8 @@ enum Loaded {
     No,
     /// Windows does not let anyone look: an anti-cheat guards the game.
     Hidden,
+    /// It did not, and Wine was never told to let it.
+    Blocked,
 }
 
 pub struct AppState {
@@ -67,6 +71,8 @@ pub struct AppState {
     pub update_failed: HashSet<String>,
     /// Errors waiting to be shown.
     pub notices: Vec<String>,
+    /// Games whose Wine prefix was seen to since they last ran.
+    allowed: HashSet<String>,
 }
 
 /// Windows paths ignore case.
@@ -77,7 +83,9 @@ pub fn lower(path: &Path) -> PathBuf {
 /// The message for a failed write, naming the file.
 pub fn save_error(path: &Path, error: &io::Error) -> String {
     if error.kind() == io::ErrorKind::PermissionDenied {
-        format!("{}\n{}", t!("error.permission"), path.display())
+        // Linux has no "run as administrator".
+        let advice = if cfg!(windows) { t!("error.permission") } else { t!("error.permission_linux") };
+        format!("{advice}\n{}", path.display())
     } else {
         t!("error.save", path = path.display(), error = error).into_owned()
     }
@@ -88,6 +96,7 @@ impl AppState {
         let (config, invalid) = Config::load(&config_path);
         rust_i18n::set_locale(config.language.locale());
         gpui_component::set_locale(config.language.locale());
+        report::set_enabled(config.send_errors);
         AppState {
             config,
             config_path,
@@ -112,6 +121,7 @@ impl AppState {
             updating: None,
             update_failed: HashSet::new(),
             notices: invalid.then(|| t!("error.config").into_owned()).into_iter().collect(),
+            allowed: HashSet::new(),
         }
     }
 
@@ -119,6 +129,12 @@ impl AppState {
         if let Err(error) = self.config.save(&self.config_path) {
             self.notices.push(save_error(&self.config_path, &error));
         }
+    }
+
+    pub fn set_send_errors(&mut self, on: bool) {
+        self.config.send_errors = on;
+        report::set_enabled(on);
+        self.save_config();
     }
 
     pub fn game(&self, id: &str) -> Option<&Game> {
@@ -152,6 +168,9 @@ impl AppState {
 
     /// Returns the new game's id.
     pub fn add_game(&mut self, root: PathBuf) -> Option<String> {
+        // Processes show resolved paths.
+        #[cfg(target_os = "linux")]
+        let root = std::fs::canonicalize(&root).unwrap_or(root);
         let name = root.file_name().map_or_else(|| root.display().to_string(), |n| n.to_string_lossy().into_owned());
         let Some(game) = Game::inspect(None, name.clone(), root.clone(), None, true) else {
             self.notices.push(t!("games.no_exe").into_owned());
@@ -190,6 +209,7 @@ impl AppState {
 
     /// Re-reads a game's folder after installing or uninstalling.
     pub fn refresh_game(&mut self, id: &str) {
+        self.allowed.remove(id);
         let Some(old) = self.games.iter().position(|g| g.id == id) else { return };
         let g = &self.games[old];
         let fresh =
@@ -306,6 +326,67 @@ impl AppState {
             self.save_config();
         }
         self.restart_needed.remove(id);
+        self.disallow(id);
+    }
+
+    /// The library ANR comes through, as Wine names it.
+    fn library(game: &Game) -> Option<String> {
+        let name = game::entry(&game.exe_dir, game.kind)?.to_ascii_lowercase();
+        Some(name.strip_suffix(".dll").map_or_else(|| name.clone(), str::to_owned))
+    }
+
+    fn prefix_of(&self, game: &Game) -> Option<PathBuf> {
+        wine::prefix(game, self.config.games.get(&game.id).and_then(|g| g.prefix.as_deref()))
+    }
+
+    /// Takes back the line this app added to a game's prefix. A prefix in use keeps it for later.
+    fn disallow(&mut self, id: &str) {
+        let Some(dll) = self.config.games.get(id).and_then(|g| g.dll_override.clone()) else { return };
+        let Some(prefix) = self.game(id).and_then(|game| self.prefix_of(game)) else { return };
+        if wine::busy(&prefix) {
+            return;
+        }
+        match wine::disallow(&prefix, &dll) {
+            Ok(()) => {
+                self.config.games.entry(id.to_owned()).or_default().dll_override = None;
+                self.save_config();
+            }
+            Err(error) => self.notices.push(save_error(&prefix.join("user.reg"), &error)),
+        }
+    }
+
+    /// Under Wine a game only takes ANR's library in when its prefix says so. Called while no game with ANR runs.
+    /// True when there is something to tell.
+    pub fn allow_libraries(&mut self) -> bool {
+        let notices = self.notices.len();
+        for index in 0..self.games.len() {
+            let game = &self.games[index];
+            if self.running.contains(&game.id) || self.allowed.contains(&game.id) {
+                continue;
+            }
+            let (id, dll) = (game.id.clone(), Self::library(game));
+            let ours = self.config.games.get(&id).and_then(|g| g.dll_override.clone());
+            if dll.is_none() && ours.is_none() {
+                continue;
+            }
+            let Some(prefix) = self.prefix_of(game).filter(|p| !wine::busy(p)) else { continue };
+            if ours.is_some() && ours != dll {
+                self.disallow(&id);
+            }
+            if let Some(dll) = dll {
+                match wine::allow(&prefix, &dll) {
+                    Ok(true) => {
+                        self.config.games.entry(id.clone()).or_default().dll_override = Some(dll);
+                        self.save_config();
+                    }
+                    Ok(false) => {}
+                    Err(error) => self.notices.push(save_error(&prefix.join("user.reg"), &error)),
+                }
+            }
+            // A failure too: the same notice every few seconds helps nobody.
+            self.allowed.insert(id);
+        }
+        self.notices.len() > notices
     }
 
     /// Writes one option. On failure nothing changes and a notice is queued.
@@ -385,6 +466,10 @@ impl AppState {
             }
         }
         self.restart_needed.retain(|id| running.contains(id));
+        // A game that closed gets its prefix seen to again.
+        for closed in self.running.difference(&running) {
+            self.allowed.remove(closed);
+        }
         self.running = running;
         self.set_current(current);
     }
@@ -439,6 +524,17 @@ impl AppState {
             self.set_exe_dir(&id, dir.to_owned());
             news = true;
         }
+        #[cfg(target_os = "linux")]
+        if let Some(id) = self.inspectable(exe).filter(|g| !g.id.starts_with("steam:")).map(|g| g.id.clone())
+            && let Some(prefix) = crate::platform::variable(pid, "WINEPREFIX").map(PathBuf::from)
+        {
+            let entry = self.config.games.entry(id).or_default();
+            if entry.prefix.as_ref() != Some(&prefix) {
+                entry.prefix = Some(prefix);
+                self.save_config();
+                news = true;
+            }
+        }
         let modern = compat::modern_api(modules);
         if let Some(modern) = modern.filter(|&modern| modern || settled) {
             news |= self.set_api(pid, exe, modern);
@@ -459,10 +555,13 @@ impl AppState {
             return false;
         } else if modules.is_empty() {
             Loaded::Hidden
-        } else if modern {
+        } else if !modern {
+            return false;
+        } else if wine::in_force(pid, self.prefix_of(game).as_deref(), name.to_ascii_lowercase().trim_end_matches(".dll"))
+        {
             Loaded::No
         } else {
-            return false;
+            Loaded::Blocked
         };
         let entry = self.config.games.entry(id).or_default();
         let before = (entry.loads, entry.refused.clone());
@@ -489,9 +588,10 @@ impl AppState {
                 if self.card.as_ref().is_some_and(|card| card.vendor != gpu::NVIDIA)
                     && self.game(id).is_some_and(|g| g.kind.is_optiscaler()) =>
             {
-                "warning.dlss_hidden"
+                if cfg!(target_os = "linux") { "warning.dlss_hidden_linux" } else { "warning.dlss_hidden" }
             }
             Some(Loaded::Yes) => "warning.dlss_off",
+            Some(Loaded::Blocked) => "warning.override",
             Some(Loaded::No) if self.repair(id).is_some() => "warning.refused",
             Some(Loaded::No) => "warning.no_way",
             Some(Loaded::Hidden) if self.game(id).is_some_and(|g| g.anti_cheat) => "warning.anti_cheat",

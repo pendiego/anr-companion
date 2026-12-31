@@ -6,12 +6,12 @@
 
 <p align="center">
   Install, tune, and monitor <a href="https://apexcompute.com/neural-rendering">Apex Neural Rendering (ANR)</a> for each of your games.<br>
-  For Windows. In English and Brazilian Portuguese.
+  For Windows and Linux. In English and Brazilian Portuguese.
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-FFFFFF?labelColor=101820" alt="MIT license"></a>
-  <img src="https://img.shields.io/badge/platform-Windows-FFFFFF?labelColor=101820" alt="Windows">
+  <img src="https://img.shields.io/badge/platform-Windows_%7C_Linux-FFFFFF?labelColor=101820" alt="Windows and Linux">
   <img src="https://img.shields.io/badge/built_with-Rust_%2B_GPUI-FFFFFF?labelColor=101820" alt="Built with Rust and GPUI">
 </p>
 
@@ -52,6 +52,26 @@ If the page does not know yet whether ANR works in a game, play it for a minute 
 
 **ANR 2.0** is the latest official release. **ANR 1.0** is the last beta (FG V.B20): it only generates frames and gets no updates. These names come from this app, not from Apex. To switch, uninstall ANR from the game first.
 
+### On Linux
+
+> [!NOTE]
+> The Linux files and the error reports come with the next release, 0.1.4. Until then, you can [build the app yourself](#build-and-test).
+
+For games that run through Proton or Wine, from Steam, Lutris, Heroic, Bottles or a folder. Download one of these from the [latest release](https://github.com/pendiego/anr-companion/releases/latest):
+
+| File | How to run it |
+| --- | --- |
+| `anr-companion-linux-x86_64.AppImage` | Make it executable and run it. |
+| `anr-companion-linux-x86_64` | The same without the package. It needs `libxkbcommon` and `libxkbcommon-x11`. |
+| `anr-companion-linux-x86_64.flatpak` | `flatpak install --user anr-companion-linux-x86_64.flatpak`. It runs outside the sandbox, to see your games. |
+
+It needs X11 or Xwayland, and works on a Steam Deck in Desktop Mode only.
+
+- **Proton must load ANR.** The app sets this up in the game's Wine prefix. A Steam game you never started has none yet: start it once, or copy the launch option the game's page shows. Start a game from Lutris, Heroic or Bottles once with the app open.
+- **Play** on a game that is not from Steam uses `umu-run`, or else `wine`.
+- **No overlay** in games on Wine's Wayland driver or inside gamescope. Installing and settings still work.
+- **GNOME** shows the tray icon only with the AppIndicator extension. Without it, start the app again to open the window.
+
 ## Overlay
 
 Select **Borderless Window** in the game's display settings, or the overlay cannot appear.
@@ -89,7 +109,8 @@ Still stuck? [Tell us about it](https://github.com/pendiego/anr-companion/issues
 
 - **Official files only:** ANR comes from [its own releases](https://github.com/apex-compute/ANR/releases), is checked against `SHA256SUMS.txt`, and goes in with the official scripts.
 - **ANR updates:** They wait for the game to close and keep your settings. If one fails, the previous files come back.
-- **App updates:** The app updates itself from [this repository](https://github.com/pendiego/anr-companion/releases). The new version runs after a restart.
+- **App updates:** The app updates itself from [this repository](https://github.com/pendiego/anr-companion/releases). The new version runs after a restart. With the Flatpak, download the new one.
+- **Error reports are optional:** They stay off until you turn on **Send error reports**, and the app works the same without them. [See what is sent, where it goes and how to read your own reports](docs/error-reports.md).
 - **Your driver:** The app only reads its settings and never changes them.
 
 You can turn off both kinds of automatic update in **Settings**.
@@ -115,9 +136,12 @@ dev/run.sh cargo test --profile dev-fast
 
 # Build target/x86_64-pc-windows-msvc/dev-fast/anr-companion.exe
 dev/run.sh cargo xwin build --profile dev-fast --target x86_64-pc-windows-msvc
+
+# Build the Linux downloads into target/linux/dist/
+IMAGE=linux dev/run.sh dev/linux.sh
 ```
 
-In the pull request, say what you tested, and on which card if you ran it on Windows.
+In the pull request, say what you tested, and on which card and system if you ran it outside the container.
 
 ## License
 

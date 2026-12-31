@@ -181,7 +181,9 @@ fn run<T: Send + 'static>(
                 Err(error) => {
                     // Tried again after the next check, or when the user asks.
                     state.update_failed.insert(id.clone());
-                    log::warn!("updating {id}: {error}");
+                    if !matches!(error, Error::Busy) {
+                        log::error!("updating ANR: {error} (in {id})");
+                    }
                     // It may have stopped halfway.
                     state.refresh_game(&id);
                     if !matches!(error, Error::Busy) {
