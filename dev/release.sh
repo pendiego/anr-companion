@@ -1,0 +1,9 @@
+#!/bin/sh
+# Publishes the version in Cargo.toml as a GitHub release, which installed apps then update to.
+set -e
+cd "$(dirname "$0")/.."
+tag=v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+dev/run.sh cargo xwin build --profile dev-fast --target x86_64-pc-windows-msvc
+cd target/x86_64-pc-windows-msvc/dev-fast
+sha256sum anr-companion.exe >SHA256SUMS.txt
+gh release create "$tag" anr-companion.exe SHA256SUMS.txt --target "$(git rev-parse HEAD)" --generate-notes

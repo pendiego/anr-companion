@@ -1,0 +1,109 @@
+//! Keeps the app itself up to date from its GitHub releases. The new `.exe` takes over on the next start.
+
+use std::{fs, io, path::Path, sync::Arc};
+
+use gpui::{App, AppContext as _, Entity};
+use rust_i18n::t;
+
+use crate::{
+    install::{Error, Release},
+    state::AppState,
+};
+
+const LATEST: &str = "https://api.github.com/repos/pendiego/anr-companion/releases/latest";
+/// The release asset that replaces the running program.
+const ASSET: &str = "anr-companion.exe";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Clone, Default)]
+pub enum SelfUpdate {
+    /// Nothing newer that we know of.
+    #[default]
+    Current,
+    Available(Arc<Release>),
+    Downloading,
+    /// The new `.exe` is in place; this process is still the old one.
+    Installed,
+}
+
+/// Whether the release `tag` (`v1.2.3`) is above version `than`. Anything else is not.
+pub fn newer(tag: &str, than: &str) -> bool {
+    let parse = |v: &str| v.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<u32>>>();
+    matches!((tag.strip_prefix('v').and_then(parse), parse(than)), (Some(new), Some(old)) if new > old)
+}
+
+/// Puts `new` where `exe` is. Windows lets a running program be renamed, not overwritten.
+pub fn swap(exe: &Path, new: &Path) -> io::Result<()> {
+    let old = exe.with_extension("old");
+    fs::rename(exe, &old)?;
+    fs::rename(new, exe).inspect_err(|_| {
+        let _ = fs::rename(&old, exe);
+    })
+}
+
+/// Deletes what the last update left behind.
+pub fn clean() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = fs::remove_file(exe.with_extension("old"));
+    }
+}
+
+/// Asks GitHub whether a newer app was released.
+pub fn check(state: &Entity<AppState>, cx: &mut App) {
+    let task = cx.background_spawn(async { Release::from_api(LATEST) });
+    let state = state.clone();
+    cx.spawn(async move |cx| {
+        match task.await {
+            Ok(release) if newer(&release.tag, VERSION) => state.update(cx, |state, cx| {
+                if matches!(state.app_update, SelfUpdate::Current | SelfUpdate::Available(_)) {
+                    state.app_update = SelfUpdate::Available(release.into());
+                    cx.notify();
+                }
+            }),
+            Ok(_) => {}
+            Err(error) => log::warn!("latest app release: {error}"),
+        }
+    })
+    .detach();
+}
+
+/// Installs a pending app update, if the user lets that happen on its own. Nothing downloads during a game.
+pub fn next(state: &Entity<AppState>, cx: &mut App) {
+    let s = state.read(cx);
+    if s.config.auto_update_app && s.current.is_none() {
+        start(state, cx);
+    }
+}
+
+pub fn start(state: &Entity<AppState>, cx: &mut App) {
+    let SelfUpdate::Available(release) = state.read(cx).app_update.clone() else { return };
+    state.update(cx, |state, cx| {
+        state.app_update = SelfUpdate::Downloading;
+        cx.notify();
+    });
+    let task = cx.background_spawn(async move {
+        let exe = std::env::current_exe()?;
+        // Next to the .exe: a rename only works within one drive.
+        let new = exe.with_extension("new");
+        release.fetch_file(ASSET, &new)?;
+        swap(&exe, &new)?;
+        Ok::<_, Error>(())
+    });
+    let state = state.clone();
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        state.update(cx, |state, cx| {
+            state.app_update = match result {
+                Ok(()) => SelfUpdate::Installed,
+                // Found again by the next check.
+                Err(error) => {
+                    log::warn!("updating the app: {error}");
+                    state.notices.push(t!("selfupdate.failed", error = error).into_owned());
+                    SelfUpdate::Current
+                }
+            };
+            cx.notify();
+        });
+    })
+    .detach();
+}

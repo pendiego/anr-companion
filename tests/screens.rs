@@ -4,7 +4,7 @@ use std::{
     collections::VecDeque,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
@@ -116,13 +116,18 @@ fn live_metrics() -> Metrics {
     m
 }
 
+/// The language is global, so the tests take turns.
+static TURN: Mutex<()> = Mutex::new(());
+
 struct Harness {
     cx: HeadlessAppContext,
     root: PathBuf,
+    _turn: MutexGuard<'static, ()>,
 }
 
 impl Harness {
     fn new(name: &str) -> Harness {
+        let turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new(theme::FONT));
         let mut cx = HeadlessAppContext::with_platform(text, Arc::new(gpui_kit_assets::AllAssets), || {
             gpui_platform::current_headless_renderer()
@@ -135,7 +140,7 @@ impl Harness {
         let root = std::env::temp_dir().join(format!("anr-screens-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
-        Harness { cx, root }
+        Harness { cx, root, _turn: turn }
     }
 
     fn state(&mut self, language: Language) -> Entity<AppState> {
@@ -151,6 +156,7 @@ impl Harness {
             cx.new(|_| {
                 let mut state = AppState::new(config);
                 state.config.language = language;
+                state.config.onboarded = true;
                 rust_i18n::set_locale(language.locale());
                 gpui_component::set_locale(language.locale());
                 for game in list.iter().filter(|g| g.kind != InstallKind::None) {
@@ -348,6 +354,18 @@ fn state_running(h: &mut Harness, state: &Entity<AppState>) {
     });
 }
 
+fn click(h: &mut Harness, window: AnyWindowHandle, at: gpui::Point<gpui::Pixels>) {
+    h.cx.update_window(window, |_, window, cx| {
+        window.dispatch_event(gpui::MouseMoveEvent { position: at, ..Default::default() }.to_platform_input(), cx);
+        let (button, click_count) = (gpui::MouseButton::Left, 1);
+        let down = gpui::MouseDownEvent { position: at, button, click_count, ..Default::default() };
+        window.dispatch_event(down.to_platform_input(), cx);
+        let up = gpui::MouseUpEvent { position: at, button, click_count, ..Default::default() };
+        window.dispatch_event(up.to_platform_input(), cx);
+    })
+    .unwrap();
+}
+
 /// Frames of the glass moving: opening, the drop between tabs, a switch, closing.
 #[test]
 fn motion() {
@@ -382,18 +400,7 @@ fn motion() {
         }
     };
     film(&mut h, "open", 60, 16, &[2, 5, 9, 14, 59]);
-    let click = |h: &mut Harness, x: f32, y: f32| {
-        let at = point(px(x), px(y));
-        h.cx.update_window(window, |_, window, cx| {
-            window.dispatch_event(gpui::MouseMoveEvent { position: at, ..Default::default() }.to_platform_input(), cx);
-            let (button, click_count) = (gpui::MouseButton::Left, 1);
-            let down = gpui::MouseDownEvent { position: at, button, click_count, ..Default::default() };
-            window.dispatch_event(down.to_platform_input(), cx);
-            let up = gpui::MouseUpEvent { position: at, button, click_count, ..Default::default() };
-            window.dispatch_event(up.to_platform_input(), cx);
-        })
-        .unwrap();
-    };
+    let click = |h: &mut Harness, x: f32, y: f32| click(h, window, point(px(x), px(y)));
     // The third rail item: the drop flows down two places.
     click(&mut h, 66., 430.);
     film(&mut h, "tab", 60, 16, &[2, 5, 9, 14, 59]);
@@ -415,5 +422,88 @@ fn motion() {
     h.cx.advance_clock(Duration::from_millis(200));
     h.cx.run_until_parked();
     assert!(h.cx.update_window(window, |_, _, _| ()).is_err(), "the window is still open");
+    let _ = fs::remove_dir_all(&h.root);
+}
+
+/// The first run: every step at rest and on its way, by keyboard, then the menu in its place.
+#[test]
+fn onboarding() {
+    let mut h = Harness::new("onboarding");
+    for (language, still) in [(Language::PtBr, false), (Language::En, true)] {
+        let state = h.state(language);
+        h.cx.update(|cx| {
+            cx.set_reduce_motion(still);
+            state.update(cx, |state, _| state.config.onboarded = false);
+        });
+        for (width, height) in [(1200., 800.), (880., 600.)] {
+            h.cx.update(|cx| state.update(cx, |state, _| {
+                state.config.onboarded = false;
+                if still && width < 1000. {
+                    state.games.clear();
+                }
+            }));
+            let mut menu = None;
+            let window = h
+                .cx
+                .open_window(size(px(width), px(height)), |window, cx| {
+                    let view = cx.new(|cx| Menu::new(state.clone(), false, window, cx));
+                    menu = Some(view.clone());
+                    let behind = Behind::Flat(0x101014);
+                    let over = cx.new(|_| Over { view: view.into(), behind });
+                    cx.new(|cx| Root::new(over, window, cx))
+                })
+                .unwrap();
+            let (window, menu) = (AnyWindowHandle::from(window), menu.unwrap());
+            h.cx.run_until_parked();
+            let film = |h: &mut Harness, name: &str, frames: usize, keep: &[usize]| {
+                for i in 0..frames {
+                    h.cx.advance_clock(Duration::from_millis(16));
+                    h.cx.run_until_parked();
+                    h.cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+                    if keep.contains(&i) {
+                        let name = format!("onboarding-{}-{width}-{name}-{i:03}", language.locale());
+                        h.cx.capture_screenshot(window).unwrap().save(out(&name)).unwrap();
+                    }
+                }
+            };
+            let press = |h: &mut Harness, key: &'static str| {
+                let stroke = gpui::Keystroke::parse(key).unwrap();
+                h.cx.update_window(window, |_, window, cx| window.dispatch_keystroke(stroke, cx)).unwrap();
+            };
+            let keep = |frames: &'static [usize]| if still || width < 1000. { &[319][..] } else { frames };
+            film(&mut h, "1-welcome", 320, keep(&[4, 18, 24, 30, 40, 60, 319]));
+            // The bright button.
+            let at = if width < 1000. { point(px(776.), px(532.)) } else { point(px(936.), px(649.)) };
+            click(&mut h, window, at);
+            film(&mut h, "2-frames", 320, keep(&[4, 14, 24, 90, 150, 156, 164, 220, 319]));
+            press(&mut h, "right");
+            film(&mut h, "3-games", 320, keep(&[14, 60, 110, 158, 200, 319]));
+            press(&mut h, "right");
+            film(&mut h, "4-overlay", 320, keep(&[14, 66, 74, 319]));
+            // The real key hides the sample overlay.
+            press(&mut h, "f11");
+            film(&mut h, "5-hidden", 60, keep(&[6, 59]));
+            // The last step stays until it is confirmed.
+            press(&mut h, "right");
+            film(&mut h, "6-stays", 20, &[]);
+            assert!(!h.cx.update(|cx| state.read(cx).config.onboarded));
+            press(&mut h, "enter");
+            film(&mut h, "7-menu", 90, keep(&[4, 14, 24, 89]));
+            assert!(h.cx.update(|cx| state.read(cx).config.onboarded));
+            // Again from the settings, and out with Esc.
+            h.cx.update(|cx| menu.update(cx, |menu, cx| {
+                menu.go(Page::Preferences, cx);
+                menu.start_onboarding(cx);
+            }));
+            film(&mut h, "8-again", 60, keep(&[59]));
+            press(&mut h, "escape");
+            film(&mut h, "9-skipped", 90, keep(&[89]));
+            menu.read_with(&h.cx, |menu, _| assert_eq!(menu.page, Page::Games));
+            h.cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+            h.cx.run_until_parked();
+        }
+        let saved = fs::read_to_string(h.root.join(format!("games-{language:?}/config.toml"))).unwrap();
+        assert!(saved.contains("onboarded = true"));
+    }
     let _ = fs::remove_dir_all(&h.root);
 }

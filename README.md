@@ -1,29 +1,67 @@
 <p align="center">
-  <img src="assets/impulso-tray.png" width="32" height="32" alt="">
+  <img src="assets/impulso-tile.svg" width="160" height="160" alt="ANR Companion logo">
 </p>
 
-# ANR Companion
+<h1 align="center">ANR Companion</h1>
 
-Manage [Apex Neural Rendering (ANR)](https://apexcompute.com/neural-rendering) settings for each game, launch it, and check performance without leaving the game. ANR Companion runs alongside your game on Windows. The interface is available in English and Brazilian Portuguese.
+<p align="center">
+  Install, tune, and monitor <a href="https://apexcompute.com/neural-rendering">Apex Neural Rendering (ANR)</a> for each of your games.<br>
+  For Windows. In English and Brazilian Portuguese.
+</p>
 
-**Independent project.** Apex Compute does not make or endorse ANR Companion. The app does not include ANR binaries.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-62F5CD?labelColor=101820" alt="MIT license"></a>
+  <img src="https://img.shields.io/badge/platform-Windows-62F5CD?labelColor=101820" alt="Windows">
+  <img src="https://img.shields.io/badge/built_with-Rust_%2B_GPUI-62F5CD?labelColor=101820" alt="Built with Rust and GPUI">
+</p>
 
-> [!IMPORTANT]
-> Use ANR Companion only with single-player or offline games. Select **Borderless Window** in the game's display settings so the overlay can appear.
+<p align="center">
+  <a href="#start-a-game">Get started</a> ·
+  <a href="#use-the-overlay">Overlay</a> ·
+  <a href="#how-anr-updates-work">Updates</a> ·
+  <a href="#build-from-source">Build</a>
+</p>
 
 ![Games library with the Play button, feature switches, and frame generation settings for the selected game](docs/games.webp)
 
+> [!IMPORTANT]
+> Use ANR Companion only with single-player or offline games. Select **Borderless Window** in the game's display settings so the overlay can appear.
+>
+> This is an independent project. Apex Compute does not make or endorse it, and the app does not include ANR binaries.
+
+## Features
+
+- **One library:** Steam games are listed for you. Add any other game by its folder.
+- **One-click ANR:** install, update, and remove ANR with its official scripts.
+- **Per-game settings:** super resolution, ray reconstruction, frame generation, quality, recording, and OptiScaler.
+- **Compatibility check:** know whether a game runs on an API that ANR supports.
+- **In-game overlay:** real and estimated FPS, 1% low, ANR cost, and a frame-time graph.
+
 ## Start a game
 
-1. Run `anr-companion.exe`. To build it yourself, see [Build from source](#build-from-source).
-2. Open **Games** and select a Steam game. If it is missing, choose **Add game** and select its folder.
-3. If the game needs ANR, select **Install ANR**. Review the installation options before you continue.
+The first time the app opens, a short animated tour shows what ANR does, how to install it, and how to use the overlay. Select **Skip** or press <kbd>Esc</kbd> to leave it. To see it again, use **Introduction** in **Settings**.
 
-   You can install **ANR 2.0** (the latest release: super resolution, ray reconstruction and frame generation) or **ANR 1.0** (the FG V.B20 beta: frame generation only, through OptiScaler, never updated automatically). To switch versions, uninstall ANR from the game first.
-4. Choose the features you want for this game. Options include super resolution, ray reconstruction, frame generation, quality, recording, and OptiScaler settings.
+The app starts in English. Pick Portuguese, or the language of your system, on the first step of the tour or in **Settings**.
+
+1. Download `anr-companion.exe` from the [latest release](https://github.com/pendiego/anr-companion/releases/latest) and run it. To build it yourself, see [Build from source](#build-from-source).
+2. Open **Games** and select a Steam game. If it is missing, choose **Add game** and select its folder.
+3. If the game needs ANR, select **Install ANR** and pick a version.
+4. Choose the features you want for this game.
 5. Select **Play**. Steam games launch through Steam. For games you add manually, the app looks for an executable in the selected game directory.
 
 To remove ANR from a game, use the uninstall control on that game's page.
+
+### Choose an ANR version
+
+| | ANR 2.0 | ANR 1.0 |
+| --- | --- | --- |
+| Official release | Latest | FG V.B20 (beta) |
+| Frame generation | Yes | Yes |
+| Super resolution and ray reconstruction | Yes | No |
+| Installs as | Standalone or with OptiScaler | With OptiScaler |
+| Automatic updates | Yes | No |
+
+"ANR 1.0" and "ANR 2.0" are the names ANR Companion uses, not Apex release names. To switch versions, uninstall ANR from the game first.
 
 ### Check that ANR works in a game
 
@@ -65,6 +103,10 @@ The app checks for new ANR releases at startup and every six hours. It waits for
 
 To control when each game receives an update, disable automatic updates in **Settings**. Use **Update** on the game's page instead.
 
+### App updates
+
+ANR Companion also updates itself from [its own releases](https://github.com/pendiego/anr-companion/releases). It checks at startup and every six hours, verifies the download against `SHA256SUMS.txt`, and replaces its `.exe`. The new version runs from the next start, or right away with **Restart to update** in **Settings**. Keep the `.exe` in a folder your user can write to. Turn off **Update ANR Companion automatically** to decide when.
+
 ## Build from source
 
 The app uses Rust and GPUI. The commands below use Docker on Linux to build a standalone Windows x64 executable. The first run builds the development image from [`dev/Dockerfile`](dev/Dockerfile).
@@ -76,6 +118,10 @@ dev/run.sh cargo xwin build --profile dev-fast --target x86_64-pc-windows-msvc
 Output: `target/x86_64-pc-windows-msvc/dev-fast/anr-companion.exe`. The executable includes the app icon. You do not need to copy the `assets` folder alongside it.
 
 The repository includes compiled shaders. When you change the GPUI version, regenerate them once with `dev/shaders.sh` on Linux or `dev/shaders.ps1` on Windows.
+
+### Release
+
+Raise `version` in `Cargo.toml`, commit, push, and run `dev/release.sh`. It needs the [GitHub CLI](https://cli.github.com) and publishes `anr-companion.exe` with its checksum.
 
 ### Tests and screenshots
 
@@ -91,6 +137,6 @@ The renderer writes PNG files to `target/screens/`. The default desktop window i
 
 ## Design and licensing
 
-**Impulso** is the original mark for ANR Companion. The mint (`#62F5CD`) symbol appears in the title bar. The [tray icon](assets/impulso-tray.png) and [Windows icon](assets/impulso.ico) use a graphite (`#101820`) background for contrast. The [SVG master](assets/impulso.svg) is available for scaling.
+**Impulso** is the original mark for ANR Companion. The white symbol appears in the title bar. The [tray icon](assets/impulso-tray.png) and [Windows icon](assets/impulso.ico) use a graphite (`#101820`) background for contrast. The [SVG master](assets/impulso.svg) is available for scaling.
 
 See the [project license](LICENSE). The bundled Inter typeface uses the [SIL Open Font License](assets/fonts/LICENSE.txt).

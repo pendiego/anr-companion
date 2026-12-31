@@ -55,7 +55,7 @@ mod inert {
 
     pub struct Instance;
 
-    pub fn single_instance() -> Option<Instance> {
+    pub fn single_instance(_: bool) -> Option<Instance> {
         Some(Instance)
     }
 
@@ -161,16 +161,28 @@ mod windows_impl {
     }
 
     /// `None` when another instance runs; it is asked to show itself.
-    pub fn single_instance() -> Option<Instance> {
+    /// After a restart, the old instance gets a few seconds to leave first.
+    pub fn single_instance(restarted: bool) -> Option<Instance> {
         let show_name = w!("Local\\AnrCompanion.Show");
-        // SAFETY: constant, NUL-terminated names; handles are intentionally never closed.
+        let mut tries = if restarted { 100 } else { 0 };
+        // SAFETY: constant, NUL-terminated names; the handles kept are intentionally never closed.
         unsafe {
-            let mutex = CreateMutexW(None, false, w!("Local\\AnrCompanion.Instance"));
-            if mutex.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS {
-                if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, show_name) {
-                    let _ = SetEvent(event);
+            loop {
+                let mutex = CreateMutexW(None, false, w!("Local\\AnrCompanion.Instance"));
+                let Ok(mutex) = mutex else { break };
+                if GetLastError() != ERROR_ALREADY_EXISTS {
+                    break;
                 }
-                return None;
+                // An open handle would keep the mutex alive after the other instance is gone.
+                let _ = CloseHandle(mutex);
+                if tries == 0 {
+                    if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, show_name) {
+                        let _ = SetEvent(event);
+                    }
+                    return None;
+                }
+                tries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
             let show = CreateEventW(None, false, false, show_name).ok()?;
             Some(Instance { show })

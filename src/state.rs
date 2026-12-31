@@ -14,6 +14,7 @@ use crate::{
     config::{Config, ManualGame},
     game::{self, Field, Game, InstallKind},
     hotkeys::{self, Action},
+    selfupdate::SelfUpdate,
     telemetry::{Metrics, Monitor},
     updater::{Latest, Updating},
 };
@@ -42,6 +43,9 @@ pub struct AppState {
     pub dismiss_menu: bool,
     pub hotkey_failed: HashSet<Action>,
     pub latest: Latest,
+    pub app_update: SelfUpdate,
+    /// The user asked to start the new app.
+    pub restart: bool,
     pub updating: Option<Updating>,
     /// Games whose last update did not work; they wait for the next check.
     pub update_failed: HashSet<String>,
@@ -84,6 +88,8 @@ impl AppState {
             dismiss_menu: false,
             hotkey_failed: HashSet::new(),
             latest: Latest::Unknown,
+            app_update: SelfUpdate::default(),
+            restart: false,
             updating: None,
             update_failed: HashSet::new(),
             notices: invalid.then(|| t!("error.config").into_owned()).into_iter().collect(),

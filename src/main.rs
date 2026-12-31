@@ -16,6 +16,7 @@ use anr_companion::{
     config::{Config, Position},
     game,
     platform::{self, Capture, Shell, ShellEvent, TrayLabels},
+    selfupdate,
     state::AppState,
     theme,
     ui::{Menu, hud},
@@ -417,9 +418,16 @@ fn run(controller: Rc<RefCell<Controller>>, cx: &mut App) {
                     controller.handle(event, cx);
                 }
                 let state = controller.state.clone();
+                controller.quitting |= state.read(cx).restart;
                 if controller.quitting {
                     let updating = &state.read(cx).updating;
                     if updating.as_ref().is_none_or(|u| u.progress.load(Ordering::Relaxed) < 1000) {
+                        if state.read(cx).restart
+                            && let Err(error) = std::env::current_exe()
+                                .and_then(|exe| std::process::Command::new(exe).arg("--restarted").spawn())
+                        {
+                            log::warn!("restart: {error}");
+                        }
                         cx.quit();
                     }
                 }
@@ -427,6 +435,7 @@ fn run(controller: Rc<RefCell<Controller>>, cx: &mut App) {
                 let wait = if matches!(state.read(cx).latest, Latest::Offline) { RETRY } else { CHECK };
                 if tick % wait == 0 {
                     updater::check(&state, cx);
+                    selfupdate::check(&state, cx);
                 }
                 if tick % 5 == 0 {
                     controller.check_focus(cx);
@@ -436,6 +445,7 @@ fn run(controller: Rc<RefCell<Controller>>, cx: &mut App) {
                     controller.check_api(cx);
                     if !controller.quitting {
                         updater::next(&state, cx);
+                        selfupdate::next(&state, cx);
                     }
                 }
                 if tick % 10 == 0 {
@@ -483,8 +493,10 @@ fn log_to_file() {
 }
 
 fn main() {
-    let Some(instance) = platform::single_instance() else { return };
+    let restarted = std::env::args().any(|a| a == "--restarted");
+    let Some(instance) = platform::single_instance(restarted) else { return };
     log_to_file();
+    selfupdate::clean();
     let background = std::env::args().any(|a| a == "--background");
     gpui_platform::application()
         .with_quit_mode(QuitMode::Explicit)

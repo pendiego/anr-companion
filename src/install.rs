@@ -106,16 +106,17 @@ pub struct Release {
 
 impl Release {
     pub fn latest() -> Result<Release, Error> {
-        Release::at("latest")
+        Release::from_api(&format!("{RELEASES}/latest"))
     }
 
     /// The release `package` comes from: the newest one, or the last of ANR 1.0.
     pub fn of(package: Package) -> Result<Release, Error> {
-        if package.is_beta() { Release::at(&format!("tags/{BETA_TAG}")) } else { Release::latest() }
+        if package.is_beta() { Release::from_api(&format!("{RELEASES}/tags/{BETA_TAG}")) } else { Release::latest() }
     }
 
-    fn at(path: &str) -> Result<Release, Error> {
-        let text = get(&format!("{RELEASES}/{path}"))?.into_body().read_to_string()?;
+    /// Reads one release from a GitHub API address.
+    pub fn from_api(url: &str) -> Result<Release, Error> {
+        let text = get(url)?.into_body().read_to_string()?;
         let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| Error::Other(e.to_string()))?;
         let assets = json["assets"]
             .as_array()
@@ -136,7 +137,7 @@ impl Release {
     }
 
     /// Downloads, verifies and extracts one package; returns its folder. `progress` gets 0.0 to 1.0.
-    pub fn fetch(&self, package: Package, mut progress: impl FnMut(f32)) -> Result<PathBuf, Error> {
+    pub fn fetch(&self, package: Package, progress: impl FnMut(f32)) -> Result<PathBuf, Error> {
         let (name, url) = self.asset(|n| n.starts_with("anr-") && n.ends_with(package.suffix()))?;
         let dir = cache_dir().join(&self.tag);
         let dest = dir.join(name.trim_end_matches(".zip"));
@@ -144,6 +145,15 @@ impl Release {
             return Ok(dest);
         }
         fs::create_dir_all(&dir)?;
+        let zip = dir.join(name);
+        let expected = self.download(name, url, &zip, progress)?;
+        verify_and_extract(&zip, &expected, &dest)?;
+        fs::remove_file(&zip)?;
+        Ok(dest)
+    }
+
+    /// Saves one asset to `dest`; returns the hash `SHA256SUMS.txt` says it must have.
+    fn download(&self, name: &str, url: &str, dest: &Path, mut progress: impl FnMut(f32)) -> Result<String, Error> {
         let sums = get(&self.asset(|n| n == "SHA256SUMS.txt")?.1)?.into_body().read_to_string()?;
         let expected = sums
             .lines()
@@ -151,11 +161,10 @@ impl Release {
             .find(|(_, file)| file.trim().trim_start_matches('*') == name)
             .map(|(hash, _)| hash.to_owned())
             .ok_or(Error::Hash)?;
-        let zip = dir.join(name);
         let response = get(url)?;
         let total = response.body().content_length().unwrap_or(0);
         let mut body = response.into_body().into_reader();
-        let mut file = fs::File::create(&zip)?;
+        let mut file = fs::File::create(dest)?;
         let mut buffer = vec![0; 256 << 10];
         let mut done = 0u64;
         loop {
@@ -169,10 +178,14 @@ impl Release {
                 progress(done as f32 / total as f32);
             }
         }
-        drop(file);
-        verify_and_extract(&zip, &expected, &dest)?;
-        fs::remove_file(&zip)?;
-        Ok(dest)
+        Ok(expected)
+    }
+
+    /// Downloads one asset to `dest`, keeping it only when its hash is right.
+    pub fn fetch_file(&self, name: &str, dest: &Path) -> Result<(), Error> {
+        let (name, url) = self.asset(|n| n == name)?;
+        let expected = self.download(name, url, dest, |_| {})?;
+        verify(dest, &expected)
     }
 }
 
@@ -212,12 +225,18 @@ fn sha256(path: &Path) -> io::Result<String> {
     }
 }
 
-/// Extracts `zip` into `dest` only when its hash is right. A bad download is deleted.
-pub fn verify_and_extract(zip: &Path, expected: &str, dest: &Path) -> Result<(), Error> {
-    if !sha256(zip)?.eq_ignore_ascii_case(expected) {
-        fs::remove_file(zip)?;
+/// A bad download is deleted.
+fn verify(file: &Path, expected: &str) -> Result<(), Error> {
+    if !sha256(file)?.eq_ignore_ascii_case(expected) {
+        fs::remove_file(file)?;
         return Err(Error::Hash);
     }
+    Ok(())
+}
+
+/// Extracts `zip` into `dest` only when its hash is right. A bad download is deleted.
+pub fn verify_and_extract(zip: &Path, expected: &str, dest: &Path) -> Result<(), Error> {
+    verify(zip, expected)?;
     let mut archive = zip::ZipArchive::new(fs::File::open(zip)?)?;
     // Refuse the whole package before writing anything if one entry would escape.
     for i in 0..archive.len() {
