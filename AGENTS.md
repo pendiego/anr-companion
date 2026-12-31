@@ -1,0 +1,74 @@
+# ANR Companion
+
+A Windows app in Rust and GPUI. It installs Apex Neural Rendering (ANR) in games, edits its settings and shows an overlay while a game runs. ANR itself is closed source and made by Apex Compute: this project is independent of it.
+
+`README.md` tells what the app does for its users. Every file in `src/` starts with a `//!` that tells what it is for: read those before you open a whole file.
+
+## Commands
+
+Everything runs in a container on Linux. The first run builds the image.
+
+```sh
+# One group of logic tests: seconds
+dev/run.sh cargo test --profile dev-fast --test logic telemetry
+
+# All tests. The screen tests take about a minute and write target/screens/*.png
+dev/run.sh cargo test --profile dev-fast
+
+# Only the screens whose name contains one of these
+SCREENS=en-1200-games,hud dev/run.sh cargo test --profile dev-fast --test screens
+
+# target/x86_64-pc-windows-msvc/dev-fast/anr-companion.exe
+dev/run.sh cargo xwin build --profile dev-fast --target x86_64-pc-windows-msvc
+```
+
+- `dev-fast` is the only profile. Another one costs gigabytes in `target/`.
+- The image has no `rustfmt` and no `clippy`. Follow the style around your change, with lines up to 120 characters.
+- The linker's `LNK4099` warnings about missing `.pdb` files are harmless.
+
+## Before you call it done
+
+- Logic changed: run its tests in `tests/logic.rs`.
+- Interface changed: render the screens and look at the images, in both languages and at the small size. `*-install-dialog.png` differs on every run, because it shows a temporary path.
+- `src/platform.rs` or `src/platform/` changed: build for Windows. The Linux tests do not compile that code.
+- The app's window does not open under Wine. Test programs without a window do run there: build them with `cargo xwin test --no-run`.
+- Say what you did not try on a real Windows PC.
+
+## Rules
+
+- **The `.ini` files own the game options.** Never copy one into the app's own settings. Edit them through `src/ini.rs`, which keeps comments and order.
+- **Every write to disk that belongs to the app's state goes through `src/state.rs`.**
+- **Text lives in `locales/app.yml`,** in `en` and `pt-BR`, in that order. A test checks it. Write for a player, not for a programmer.
+- **Windows code lives in `src/platform.rs` and `src/platform/`.** Whatever the rest of the app calls also needs a stand-in in `inert`, or the Linux build breaks.
+- **Load system libraries with `platform::driver::library`,** from System32 only. The app often sits in Downloads, next to who knows what.
+- **Only read the graphics driver.** Never change one of its settings.
+- **Change a game's files only while the game is closed.** In a game with an anti-cheat, change nothing unless the user asks.
+- **Never add ANR's files to this repository or to the `.exe`.** The app downloads the official release.
+- **This repository is public.** No addresses, user names, paths of someone's PC or keys.
+- Options depend on the card: extend `Field::suits`, `Field::offers` and `Field::help` in `src/game.rs`, and their test.
+- The overlay's window is exactly as big as its content. When you change what `src/ui/hud.rs` shows, change the sizes there too.
+
+## Traps
+
+- **ANR has no API.** All live numbers come from its logs, and `src/telemetry.rs` explains each line. Frame counts need super resolution or ray reconstruction. With frame generation alone, the FPS comes every 10 seconds.
+- **The FPS with frame generation is calculated:** real FPS times the multiplier. ANR does not log when generated frames appear.
+- **OptiScaler's FPS limit counts generated frames too.**
+- **GPUI's version is pinned.** After you change it, run `dev/shaders.sh` and commit `dev/shaders/`.
+
+## Style
+
+- Take the shortest change that solves the problem. No dependency for what a few lines can do.
+- Comments are short sentences in plain English that give the reason, not a description of the code. `ponytail:` marks a deliberate shortcut, with its limit and the way out.
+- Test what a user would notice, not how the code is written.
+- Behaviour a user can see also changes `README.md`. `docs/overlay.webp` is the screen `en-1200-overlay.png`.
+
+## Git and releases
+
+- Work in a branch, open a pull request and squash it into `main`. Titles follow Conventional Commits: `fix: show the text on every GPU`.
+- Commit, push or publish only when the user asks.
+- A release reaches everyone who has the app. Raise `version` in `Cargo.toml`, merge, then run `dev/release.sh` from an updated and clean `main`: it builds the files in the folder and tags the last commit. Installed apps only take a higher version.
+
+## Other folders
+
+- `videos/`: the launch film. Git ignores it, so it may be missing.
+- `promo/`: a 12 second sting. `promo/PROMPT.md` has its brief.

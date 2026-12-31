@@ -1,1 +1,24 @@
+# Builds, screenshots and renders
 /target
+node_modules/
+__pycache__/
+
+# The launch film stays on the computer that makes it
+/videos
+
+# Programs and packages: ANR may not be redistributed, and our .exe goes in the releases
+*.exe
+*.dll
+*.zip
+
+# Secrets and personal settings
+.env*
+CLAUDE.local.md
+.claude/settings.local.json
+
+# Tools and systems
+graphify-out/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
