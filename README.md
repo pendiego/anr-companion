@@ -35,7 +35,7 @@
 - **One-click ANR:** install, update, and remove ANR with its official scripts. The app finds the right folder and the right package for you.
 - **Per-game settings:** super resolution, ray reconstruction, frame generation, quality, recording, and OptiScaler.
 - **Compatibility check:** know whether a game runs on an API that ANR supports, and why ANR is not running when it is not.
-- **In-game overlay:** real and estimated FPS, 1% low, ANR cost, and a frame-time graph.
+- **In-game overlay:** measured FPS twice a second, 1% low, ANR cost, and a frame-time graph.
 
 ## Start a game
 
@@ -100,7 +100,9 @@ Change the key combinations under **Shortcuts**. To hide the overlay for one tit
 
 In **Overlay**, select **Pill** for a compact readout or **Card** for more detail. Choose the position, size, opacity, accent color, and metrics. The preview uses sample data, so you can adjust it before you launch a game.
 
-Live metrics come from ANR logs. **Real FPS** measures the game's frame rate before frame generation. **Estimated FPS** includes generated frames. The card can also show the 1% low, ANR cost in milliseconds, input and output resolutions, and a frame-time graph.
+Live metrics come from ANR logs. **Real FPS** is measured: it counts the frames the game draws, before frame generation, every half second. **With FG (calculated)** multiplies it by the frame generation multiplier, because ANR does not log when generated frames appear on screen. The card can also show the 1% low, ANR cost in milliseconds, input and output resolutions, and a frame-time graph.
+
+The half-second FPS needs ANR's super resolution or ray reconstruction to be running. With only frame generation, as in ANR 1.0, ANR reports the FPS every 10 seconds. After you update ANR Companion, restart a game that was already open.
 
 ### Menu and capture
 

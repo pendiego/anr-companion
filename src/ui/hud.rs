@@ -45,11 +45,6 @@ fn ms(value: Option<f32>) -> String {
     format!("{} ms", number(value, 1))
 }
 
-/// Estimated FPS when the multiplier is known, else the real one.
-fn fps(m: &Metrics) -> Option<(f32, bool)> {
-    m.fps_shown.map(|v| (v, true)).or(m.fps_real.map(|v| (v, false)))
-}
-
 /// `2160p`: the width does not fit a card row.
 pub(super) fn height(size: Option<(u32, u32)>) -> String {
     size.map_or_else(|| "—".into(), |(_, h)| format!("{h}p"))
@@ -81,7 +76,7 @@ fn segments(m: &Metrics, cfg: &Hud, now: Instant) -> Vec<Segment> {
     } else if !m.has_data() {
         out.push(Segment::Waiting);
     } else {
-        if cfg.fps && let Some((value, _)) = fps(m) {
+        if cfg.fps && let Some(value) = m.fps_real {
             out.push(Segment::Text(format!("{value:.0} FPS"), 64.));
         }
         if cfg.multiplier && let Some(k) = m.multiplier {
@@ -90,8 +85,8 @@ fn segments(m: &Metrics, cfg: &Hud, now: Instant) -> Vec<Segment> {
         if cfg.cost {
             out.push(Segment::Text(ms(m.anr_ms()), 52.));
         }
-        // Without pacing (SR/RR only) the resolution takes the FPS slot.
-        if cfg.resolution && fps(m).is_none() && m.render.is_some() {
+        // Without an FPS the resolution takes its slot.
+        if cfg.resolution && m.fps_real.is_none() && m.render.is_some() {
             out.push(Segment::Text(format!("{} → {}", height(m.render), height(m.output)), 112.));
         }
     }
@@ -126,8 +121,12 @@ fn rows(m: &Metrics, cfg: &Hud) -> Vec<(SharedString, String)> {
             row("metric.multiplier", format!("{k}X"));
         }
         if cfg.fps && m.fps_real.is_some() {
-            row("metric.fps_real", number(m.fps_real, 0));
-            row("metric.low", number(m.low_1, 0));
+            if m.fps_shown.is_some() {
+                row("metric.fps_fg", number(m.fps_shown, 0));
+            }
+            if m.low_1.is_some() {
+                row("metric.low", number(m.low_1, 0));
+            }
         }
         if cfg.cost {
             row("metric.cost", ms(m.anr_ms()));
@@ -147,8 +146,8 @@ fn has_headline(m: &Metrics, cfg: &Hud) -> bool {
     m.warning.is_some()
         || m.wrong_api
         || !m.has_data()
-        || (cfg.fps && fps(m).is_some())
-        || (cfg.cost && fps(m).is_none())
+        || (cfg.fps && m.fps_real.is_some())
+        || (cfg.cost && m.fps_real.is_none())
 }
 
 fn unscaled_size(m: &Metrics, cfg: &Hud, now: Instant) -> (f32, f32) {
@@ -250,11 +249,8 @@ pub fn hud(m: &Metrics, cfg: &Hud, now: Instant) -> Div {
             } else if !m.has_data() {
                 headline.child(t!("hud.waiting").into_owned())
             } else {
-                let (value, unit) = match fps(m) {
-                    Some((value, estimated)) => {
-                        let label = if estimated { t!("metric.fps") } else { t!("metric.fps_real") };
-                        (format!("{value:.0}"), label.into_owned())
-                    }
+                let (value, unit) = match m.fps_real {
+                    Some(value) => (format!("{value:.0}"), t!("metric.fps_real").into_owned()),
                     None => (number(m.anr_ms(), 1), "ms".into()),
                 };
                 headline

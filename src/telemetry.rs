@@ -1,8 +1,8 @@
 //! Metrics read from ANR's logs (and `pacing-*.csv`). The DLL has no IPC.
-//! The line prefix is unknown, so every pattern matches anywhere in the line.
+//! Lines start with `[HH:MM:SS.mmm]`. Only the frame count needs it: every other pattern matches anywhere.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     fs,
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -13,8 +13,10 @@ use std::{
 use regex::Regex;
 use rust_i18n::t;
 
-/// Measurements older than this show as `—`, never as 0.
+/// Measurements older than this show as `—`, never as 0. ANR's slowest lines are 10 s apart.
 pub const STALE: Duration = Duration::from_secs(25);
+/// The same for an FPS measured every half second. A longer gap between two counts is a pause, not slow frames.
+const LIVE: Duration = Duration::from_secs(3);
 pub const HISTORY: usize = 120;
 const FIRST_READ: u64 = 4 << 20;
 /// How long a game may take to load ANR and write its first log.
@@ -22,7 +24,9 @@ const LOAD_GRACE: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Metrics {
+    /// Measured: the frames the game draws itself.
     pub fps_real: Option<f32>,
+    /// Calculated: `fps_real` times the multiplier. ANR does not log when generated frames show.
     pub fps_shown: Option<f32>,
     pub low_1: Option<f32>,
     pub frame_ms: Option<f32>,
@@ -41,9 +45,15 @@ pub struct Metrics {
     pub history: VecDeque<f32>,
     pub updated: Option<Instant>,
     pacing_at: Option<Instant>,
-    /// Last rows from `pacing-*.csv`: while fresh, they outrank the log's `pacing` line.
-    csv_at: Option<Instant>,
-    cost_at: [Option<Instant>; 3],
+    /// Last FPS from frame counts or `pacing-*.csv`: these outrank the log's `pacing` line.
+    live_at: Option<Instant>,
+    low_at: Option<Instant>,
+    /// Super resolution and ray reconstruction.
+    cost_at: [Option<Instant>; 2],
+    /// Last sign of frame generation at work.
+    fg_at: Option<Instant>,
+    /// Per feature: seconds since midnight and frames so far, from its last count.
+    counts: HashMap<u32, (f64, u64)>,
 }
 
 fn regex(pattern: &str) -> Regex {
@@ -51,10 +61,11 @@ fn regex(pattern: &str) -> Regex {
 }
 
 static RESOLUTION: LazyLock<Regex> = LazyLock::new(|| regex(r"feature \d+: (\d+)x(\d+) to (\d+)x(\d+), flags"));
+static COUNT: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"^\[(\d+):(\d+):([\d.]+)\].* feature (\d+): (\d+) evaluates,"));
 static COST: LazyLock<Regex> = LazyLock::new(|| regex(r"evaluates,.*\bours ([\d.]+) ms GPU"));
-static PACING: LazyLock<Regex> = LazyLock::new(|| {
-    regex(r"pacing: (\d+) real frames in ([\d.]+) s, interval median ([\d.]+) p99 ([\d.]+)")
-});
+static PACING: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"pacing: \d+ real frames in .*interval median ([\d.]+) p99 ([\d.]+)"));
 static MULTI: LazyLock<Regex> = LazyLock::new(|| regex(r"multi-frame count \d+ \((\d+)X\) from evaluate"));
 static FG_COST: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"GPU ms \(medians\): frame in ([\d.]+) pair ([\d.]+), per generated frame phase ([\d.]+) out ([\d.]+), (\d+)X")
@@ -66,21 +77,21 @@ impl Metrics {
     pub fn parse_line(&mut self, line: &str, now: Instant) {
         let num = |c: &regex::Captures, i: usize| c[i].parse::<f32>().ok();
         let size = |c: &regex::Captures, i: usize| Some((c[i].parse().ok()?, c[i + 1].parse().ok()?));
+        if let Some(c) = COUNT.captures(line)
+            && let (Ok(h), Ok(m), Ok(s), Ok(feature), Ok(frames)) =
+                (c[1].parse::<f64>(), c[2].parse::<f64>(), c[3].parse::<f64>(), c[4].parse(), c[5].parse())
+        {
+            self.count(h * 3600. + m * 60. + s, feature, frames, now);
+        }
         if let Some(c) = PACING.captures(line) {
-            if self.csv_at.is_some_and(|at| now.saturating_duration_since(at) <= STALE) {
-                return;
-            }
-            let (Some(frames), Some(seconds), Some(median), Some(p99)) =
-                (num(&c, 1), num(&c, 2), num(&c, 3), num(&c, 4))
-            else {
-                return;
-            };
-            if seconds <= 0. {
-                return;
-            }
-            self.fps_real = Some(frames / seconds);
+            let (Some(median), Some(p99)) = (num(&c, 1), num(&c, 2)) else { return };
+            self.fg_at = Some(now);
             self.low_1 = (p99 > 0.).then(|| 1000. / p99);
-            self.push_frame(median, now);
+            self.low_at = Some(now);
+            // Not frames over seconds: the 10 s count time in menus and before the first frame too.
+            if median > 0. && self.live_at.is_none_or(|at| now.saturating_duration_since(at) > STALE) {
+                self.push_frame(median, now);
+            }
         } else if let Some(c) = COST.captures(line) {
             let rr = line.split(|ch: char| !ch.is_ascii_alphanumeric()).any(|w| w == "RR");
             if let Some(ms) = num(&c, 1) {
@@ -98,11 +109,14 @@ impl Metrics {
             };
             self.fg_ms = Some(a + b + f32::from(k.saturating_sub(1)) * (phase + out));
             self.multiplier = Some(k);
-            self.cost_at[2] = Some(now);
+            self.fg_at = Some(now);
             self.warning = None;
             self.updated = Some(now);
         } else if let Some(c) = MULTI.captures(line) {
             self.multiplier = c[1].parse().ok();
+            self.fg_at = Some(now);
+        } else if line.contains("frame generation feature released") {
+            (self.multiplier, self.fg_ms) = (None, None);
         } else if let Some(c) = RESOLUTION.captures(line) {
             self.render = size(&c, 1);
             self.output = size(&c, 3);
@@ -117,7 +131,18 @@ impl Metrics {
         }
     }
 
+    /// A feature runs once per frame of the game, so two counts give the FPS between them.
+    fn count(&mut self, at: f64, feature: u32, frames: u64, now: Instant) {
+        let Some((last_at, last)) = self.counts.insert(feature, (at, frames)) else { return };
+        let seconds = (at - last_at).rem_euclid(86_400.);
+        if frames > last && seconds > 0. && seconds <= LIVE.as_secs_f64() {
+            self.push_frame((seconds * 1000. / (frames - last) as f64) as f32, now);
+            self.live_at = Some(now);
+        }
+    }
+
     fn push_frame(&mut self, ms: f32, now: Instant) {
+        self.fps_real = Some(1000. / ms);
         self.frame_ms = Some(ms);
         if self.history.len() == HISTORY {
             self.history.pop_front();
@@ -129,10 +154,14 @@ impl Metrics {
 
     /// What to show at `now`: derived values filled in, stale measurements dropped.
     pub fn view(&self, now: Instant) -> Metrics {
-        let fresh = |at: Option<Instant>| at.is_some_and(|at| now.saturating_duration_since(at) <= STALE);
+        let within = |at: Option<Instant>, age| at.is_some_and(|at| now.saturating_duration_since(at) <= age);
+        let fresh = |at| within(at, STALE);
         let mut m = self.clone();
-        if !fresh(m.pacing_at) {
-            (m.fps_real, m.low_1, m.frame_ms) = (None, None, None);
+        if !within(m.pacing_at, if m.pacing_at == m.live_at { LIVE } else { STALE }) {
+            (m.fps_real, m.frame_ms) = (None, None);
+        }
+        if !fresh(m.low_at) {
+            m.low_1 = None;
         }
         if !fresh(m.cost_at[0]) {
             m.sr_ms = None;
@@ -140,8 +169,8 @@ impl Metrics {
         if !fresh(m.cost_at[1]) {
             m.rr_ms = None;
         }
-        if !fresh(m.cost_at[2]) {
-            m.fg_ms = None;
+        if !fresh(m.fg_at) {
+            (m.fg_ms, m.multiplier) = (None, None);
         }
         m.fps_shown = m.fps_real.zip(m.multiplier).map(|(fps, k)| fps * f32::from(k));
         m
@@ -245,7 +274,7 @@ struct CsvColumns {
     index: usize,
 }
 
-/// Follows one game's logs. Call [`Monitor::poll`] once a second.
+/// Follows one game's logs. Call [`Monitor::poll`] twice a second.
 pub struct Monitor {
     logs: Vec<Tail>,
     csv: Vec<Tail>,
@@ -305,15 +334,13 @@ impl Monitor {
             while frames.front().is_some_and(|f| f.0 < last - 10_000.) {
                 frames.pop_front();
             }
-            let second = frames.iter().rev().take_while(|f| f.0 >= last - 1000.);
-            let (sum, count) = second.fold((0., 0u32), |(s, n), f| (s + f.1, n + 1));
-            let mean = sum / count as f32;
+            let half = frames.iter().rev().take_while(|f| f.0 >= last - 500.);
+            let (sum, count) = half.fold((0., 0u32), |(s, n), f| (s + f.1, n + 1));
             let mut sorted: Vec<f32> = frames.iter().map(|f| f.1).collect();
             sorted.sort_by(f32::total_cmp);
-            metrics.csv_at = Some(now);
-            metrics.fps_real = Some(1000. / mean);
             metrics.low_1 = Some(1000. / sorted[(sorted.len() - 1) * 99 / 100]);
-            metrics.push_frame(mean, now);
+            (metrics.low_at, metrics.live_at) = (Some(now), Some(now));
+            metrics.push_frame(sum / count as f32, now);
         }
         for tail in &mut self.logs {
             tail.read(&mut |line| metrics.parse_line(line, now));
