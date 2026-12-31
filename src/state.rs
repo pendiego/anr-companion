@@ -10,6 +10,7 @@ use std::{
 use rust_i18n::t;
 
 use crate::{
+    compat::{self, Compat},
     config::{Config, ManualGame},
     game::{self, Field, Game, InstallKind},
     hotkeys::{self, Action},
@@ -30,6 +31,8 @@ pub struct AppState {
     /// The F11 switch.
     pub hud_on: bool,
     pub metrics: Metrics,
+    /// Whether the current game is using DirectX 12 or Vulkan, once known.
+    api_now: Option<bool>,
     monitor: Option<Monitor>,
     /// Games whose settings changed while they were running.
     pub restart_needed: HashSet<String>,
@@ -74,6 +77,7 @@ impl AppState {
             focused: false,
             hud_on: true,
             metrics: Metrics::default(),
+            api_now: None,
             monitor: None,
             restart_needed: HashSet::new(),
             capturing: false,
@@ -170,6 +174,7 @@ impl AppState {
     pub fn set_exe_dir(&mut self, id: &str, exe_dir: PathBuf) {
         let Some(game) = self.games.iter_mut().find(|g| g.id == id) else { return };
         game.kind = game::install_kind(&exe_dir);
+        game.build = compat::build(&exe_dir);
         game.exe_dir = exe_dir.clone();
         if let Some(manual) = self.config.manual_games.iter_mut().find(|m| m.root == game.root) {
             manual.exe_dir = Some(exe_dir);
@@ -178,10 +183,10 @@ impl AppState {
     }
 
     /// The newest release, when this game's ANR is another one. An install made outside the app has no known
-    /// version, so it is brought up to date once.
+    /// version, so it is brought up to date once. ANR 1.0 stays as it is: moving to 2.0 is the user's choice.
     pub fn outdated(&self, id: &str) -> Option<&str> {
         let Latest::Ready(release) = &self.latest else { return None };
-        self.game(id).filter(|g| g.kind != InstallKind::None)?;
+        self.game(id).filter(|g| g.kind != InstallKind::None && !g.kind.is_beta())?;
         let installed = self.config.games.get(id).and_then(|g| g.version.as_deref());
         (installed != Some(&release.tag)).then_some(&release.tag)
     }
@@ -286,7 +291,7 @@ impl AppState {
                     running.insert(game.id.clone());
                     // Stay with the current process while it lives; a game has helpers.
                     let keeps = self.current.as_ref().is_some_and(|c| c.1 == pid);
-                    let in_exe_dir = exe.parent() == Some(&lower(&game.exe_dir));
+                    let in_exe_dir = exe.parent() == Some(&lower(&game.exe_dir)) && !game::is_helper(&exe);
                     if game.kind != InstallKind::None && (keeps || (current.is_none() && in_exe_dir)) {
                         current = Some((game.id.clone(), pid));
                     }
@@ -302,19 +307,54 @@ impl AppState {
         if current == self.current {
             return;
         }
-        self.monitor = current
-            .as_ref()
-            .and_then(|(id, _)| self.game(id))
-            .map(|game| Monitor::new(&game.layout().log_dirs));
+        self.monitor = current.as_ref().and_then(|(id, pid)| {
+            let dirs = self.game(id)?.layout().log_dirs;
+            Some(Monitor::new(&dirs).game_started(game::started(*pid)))
+        });
         self.metrics = Metrics::default();
+        self.api_now = None;
         self.focused = false;
         self.current = current;
+    }
+
+    pub fn compat(&self, id: &str) -> Compat {
+        let seen = self.config.games.get(id).and_then(|g| g.modern_api);
+        compat::judge(self.game(id).and_then(|g| g.build), seen)
+    }
+
+    /// The game whose graphics API this process shows. Leaves alone what has an anti-cheat, unless ANR is there.
+    pub fn drawn_by(&self, exe: &Path) -> Option<&Game> {
+        let dir = lower(exe.parent()?);
+        let game = self.games.iter().find(|g| lower(&g.exe_dir) == dir)?;
+        (!game::is_helper(exe) && (!game.anti_cheat || game.kind != InstallKind::None)).then_some(game)
+    }
+
+    /// Remembers what a running game draws with. True when that is news.
+    pub fn set_api(&mut self, pid: u32, exe: &Path, modern: bool) -> bool {
+        let Some(id) = self.drawn_by(exe).map(|g| g.id.clone()) else { return false };
+        let mut news = false;
+        if self.current.as_ref().is_some_and(|c| c.1 == pid) {
+            news = self.api_now.replace(modern) != Some(modern);
+        }
+        let entry = self.config.games.entry(id).or_default();
+        if entry.modern_api.replace(modern) != Some(modern) {
+            self.save_config();
+            news = true;
+        }
+        news
     }
 
     /// Reads new log lines. True when something to show changed.
     pub fn poll_metrics(&mut self) -> bool {
         let Some(monitor) = &mut self.monitor else { return false };
-        let metrics = monitor.poll(Instant::now());
+        let mut metrics = monitor.poll(Instant::now());
+        metrics.wrong_api = metrics.anr_ms().is_none()
+            && self.current.as_ref().is_some_and(|(id, _)| match self.compat(id) {
+                Compat::Never => true,
+                // What it did last time says nothing about now.
+                Compat::Switch(_) => self.api_now == Some(false),
+                Compat::Works | Compat::Unknown => false,
+            });
         let changed = metrics != self.metrics || metrics.recording_since.is_some();
         self.metrics = metrics;
         changed

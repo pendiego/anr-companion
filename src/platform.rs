@@ -82,6 +82,9 @@ mod inert {
     pub fn exe_of(_: u32) -> Option<std::path::PathBuf> {
         None
     }
+    pub fn modules(_: u32) -> Vec<String> {
+        Vec::new()
+    }
     pub fn display_of(_: WindowHandleRaw) -> Option<DisplayId> {
         None
     }
@@ -116,7 +119,7 @@ mod windows_impl {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use tray_icon::{
         Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent,
-        menu::{CheckMenuItem, Menu, MenuEvent, MenuItem},
+        menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem},
     };
     use windows::{
         Win32::{
@@ -129,6 +132,10 @@ mod windows_impl {
                 Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
             },
             System::{
+                Diagnostics::ToolHelp::{
+                    CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
+                    TH32CS_SNAPMODULE32,
+                },
                 Registry::{HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW},
                 Threading::{
                     CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, OpenEventW, OpenProcess, PROCESS_NAME_WIN32,
@@ -187,18 +194,10 @@ mod windows_impl {
         events: mpsc::Receiver<Raw>,
     }
 
-    /// A small rounded square in the FPS yellow.
     fn icon() -> Option<Icon> {
-        const SIZE: i32 = 32;
-        let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-        for y in 0..SIZE {
-            for x in 0..SIZE {
-                let corner = |v: i32| (8 - v).max(v - (SIZE - 9)).max(0);
-                let inside = corner(x).pow(2) + corner(y).pow(2) <= 64;
-                rgba.extend([0xFF, 0xDB, 0x5C, if inside { 0xFF } else { 0 }]);
-            }
-        }
-        Icon::from_rgba(rgba, SIZE as u32, SIZE as u32).ok()
+        let image = image::load_from_memory(include_bytes!("../assets/impulso-tray.png")).ok()?.into_rgba8();
+        let (width, height) = image.dimensions();
+        Icon::from_rgba(image.into_raw(), width, height).ok()
     }
 
     impl Shell {
@@ -225,7 +224,7 @@ mod windows_impl {
             let quit = MenuItem::with_id("quit", &labels.quit, true, None);
             let menu = Menu::new();
             let tray = menu
-                .append_items(&[&open, &overlay, &quit])
+                .append_items(&[&open, &overlay, &PredefinedMenuItem::separator(), &quit])
                 .map_err(|e| e.to_string())
                 .and_then(|()| {
                     let mut builder = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip(&labels.tooltip);
@@ -367,6 +366,26 @@ mod windows_impl {
             found.ok()?;
         }
         Some(OsString::from_wide(&path[..length as usize]).into())
+    }
+
+    /// File names of the libraries a process has loaded. Empty when Windows denies access.
+    pub fn modules(pid: u32) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut entry = MODULEENTRY32W { dwSize: size_of::<MODULEENTRY32W>() as u32, ..Default::default() };
+        // SAFETY: `entry` carries its own size; the snapshot is closed before returning.
+        unsafe {
+            let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) else {
+                return names;
+            };
+            let mut found = Module32FirstW(snapshot, &mut entry);
+            while found.is_ok() {
+                let name = entry.szModule.split(|&c| c == 0).next().unwrap_or_default();
+                names.push(String::from_utf16_lossy(name));
+                found = Module32NextW(snapshot, &mut entry);
+            }
+            let _ = CloseHandle(snapshot);
+        }
+        names
     }
 
     pub fn restore_foreground(window: WindowHandleRaw) {

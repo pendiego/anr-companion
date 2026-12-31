@@ -12,6 +12,7 @@ use std::{
 };
 
 use anr_companion::{
+    compat,
     config::{Config, Position},
     game,
     platform::{self, Capture, Shell, ShellEvent, TrayLabels},
@@ -66,6 +67,8 @@ struct Controller {
     autostart: Option<bool>,
     /// Live processes that belong to a known game.
     processes: HashMap<u32, PathBuf>,
+    /// How many times each process was asked for its graphics API.
+    api_checks: HashMap<u32, u32>,
     /// The process in front, last time we looked.
     front: u32,
     /// How many games the last full process list knew about.
@@ -134,7 +137,7 @@ impl Controller {
             }
         } else {
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1120.), px(720.)), cx))),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1200.), px(800.)), cx))),
                 titlebar: Some(TitlebarOptions {
                     title: Some(t!("app.name").into_owned().into()),
                     ..TitleBar::title_bar_options()
@@ -334,6 +337,33 @@ impl Controller {
         }
     }
 
+    /// Learns which graphics API each running game uses, from the libraries it loaded.
+    fn check_api(&mut self, cx: &mut App) {
+        /// Checks are 3 s apart. The old APIs often load first, so only after 30 s is DirectX 12 not coming;
+        /// after 2 minutes nothing changes any more.
+        const SETTLED: u32 = 10;
+        const LAST: u32 = 40;
+        self.api_checks.retain(|pid, _| self.processes.contains_key(pid));
+        for (&pid, exe) in &self.processes {
+            let checks = self.api_checks.entry(pid).or_default();
+            if *checks >= LAST || self.state.read(cx).drawn_by(exe).is_none() {
+                continue;
+            }
+            *checks += 1;
+            let Some(modern) = compat::modern_api(&platform::modules(pid)) else { continue };
+            if modern {
+                *checks = LAST;
+            } else if *checks < SETTLED {
+                continue;
+            }
+            self.state.update(cx, |state, cx| {
+                if state.set_api(pid, exe, modern) {
+                    cx.notify();
+                }
+            });
+        }
+    }
+
     fn processes_changed(&mut self, cx: &mut App) {
         let processes = &self.processes;
         self.state.update(cx, |state, cx| {
@@ -403,6 +433,7 @@ fn run(controller: Rc<RefCell<Controller>>, cx: &mut App) {
                 }
                 if tick % 30 == 0 {
                     controller.check_alive(cx);
+                    controller.check_api(cx);
                     if !controller.quitting {
                         updater::next(&state, cx);
                     }
@@ -473,6 +504,7 @@ fn main() {
                 game_window: None,
                 autostart: None,
                 processes: HashMap::new(),
+                api_checks: HashMap::new(),
                 front: 0,
                 scanned: None,
                 stale: Rc::new(Cell::new(true)),

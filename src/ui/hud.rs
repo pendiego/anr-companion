@@ -62,16 +62,22 @@ fn elapsed(since: Instant, now: Instant) -> String {
 
 enum Segment {
     Waiting,
-    Inactive,
+    Inactive(&'static str, f32),
     Text(String, f32),
     Recording(String),
+}
+
+/// Why there are no numbers, and the room it takes in the pill.
+fn inactive(m: &Metrics) -> (&'static str, f32) {
+    if m.wrong_api { ("hud.wrong_api", 164.) } else { ("hud.inactive", 112.) }
 }
 
 /// The pill's segments and their fixed widths.
 fn segments(m: &Metrics, cfg: &Hud, now: Instant) -> Vec<Segment> {
     let mut out = Vec::new();
-    if m.warning.is_some() {
-        out.push(Segment::Inactive);
+    if m.warning.is_some() || m.wrong_api {
+        let (text, width) = inactive(m);
+        out.push(Segment::Inactive(text, width));
     } else if !m.has_data() {
         out.push(Segment::Waiting);
     } else {
@@ -98,8 +104,7 @@ fn segments(m: &Metrics, cfg: &Hud, now: Instant) -> Vec<Segment> {
 fn segment_width(segment: &Segment) -> f32 {
     match segment {
         Segment::Waiting => 196.,
-        Segment::Inactive => 112.,
-        Segment::Text(_, width) => *width,
+        Segment::Inactive(_, width) | Segment::Text(_, width) => *width,
         Segment::Recording(_) => 88.,
     }
 }
@@ -135,11 +140,15 @@ fn rows(m: &Metrics, cfg: &Hud) -> Vec<(SharedString, String)> {
 }
 
 fn shows_chart(m: &Metrics, cfg: &Hud) -> bool {
-    cfg.chart && m.history.len() > 1 && m.warning.is_none()
+    cfg.chart && m.history.len() > 1 && m.warning.is_none() && !m.wrong_api
 }
 
 fn has_headline(m: &Metrics, cfg: &Hud) -> bool {
-    m.warning.is_some() || !m.has_data() || (cfg.fps && fps(m).is_some()) || (cfg.cost && fps(m).is_none())
+    m.warning.is_some()
+        || m.wrong_api
+        || !m.has_data()
+        || (cfg.fps && fps(m).is_some())
+        || (cfg.cost && fps(m).is_none())
 }
 
 fn unscaled_size(m: &Metrics, cfg: &Hud, now: Instant) -> (f32, f32) {
@@ -229,15 +238,15 @@ pub fn hud(m: &Metrics, cfg: &Hud, now: Instant) -> Div {
                 let cell = div().flex_none().w(width).flex().items_center().gap(s(4.)).font_weight(FontWeight::MEDIUM);
                 match segment {
                     Segment::Waiting => cell.child(t!("hud.waiting").into_owned()),
-                    Segment::Inactive => cell.child(warning()).child(t!("hud.inactive").into_owned()),
+                    Segment::Inactive(text, _) => cell.child(warning()).child(t!(text).into_owned()),
                     Segment::Text(text, _) => cell.child(text),
                     Segment::Recording(text) => cell.text_color(theme::ERROR).child(text),
                 }
             })),
         HudStyle::Card => {
             let headline = div().flex().items_center().gap(s(8.)).h(s(BIG)).child(state_dot(m, cfg, scale));
-            let headline = if m.warning.is_some() {
-                headline.child(warning()).child(t!("hud.inactive").into_owned())
+            let headline = if m.warning.is_some() || m.wrong_api {
+                headline.child(warning()).child(t!(inactive(m).0).into_owned())
             } else if !m.has_data() {
                 headline.child(t!("hud.waiting").into_owned())
             } else {

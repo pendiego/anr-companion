@@ -1,10 +1,10 @@
-//! The overlay page: a live preview over a neutral background, and its controls.
+//! The overlay page: a live HUD preview and its controls.
 
 use std::time::Instant;
 
 use gpui::{
     AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement, StatefulInteractiveElement as _,
-    Styled, Window, div, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
+    Styled, StyledImage as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     slider::{SliderEvent, SliderState},
@@ -89,18 +89,22 @@ impl Menu {
         // The preview draws the real HUD at the chosen corner.
         let metrics = sample();
         let (h, v) = cfg.position.anchor();
+        static HORIZON: std::sync::LazyLock<std::sync::Arc<gpui::RenderImage>> = std::sync::LazyLock::new(|| {
+            let mut pixels = image::load_from_memory(include_bytes!("../../assets/horizon.jpg")).unwrap().into_rgba8();
+            for pixel in pixels.pixels_mut() {
+                pixel.0.swap(0, 2);
+            }
+            std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(pixels)]))
+        });
+        let now = Instant::now();
         let preview = div()
             .relative()
             .flex_none()
-            .h(px(240.))
+            .h(hud::window_size(&metrics, &cfg, now).height.max(px(220.)))
             .rounded(px(18.))
             .overflow_hidden()
-            .bg(linear_gradient(
-                135.,
-                linear_color_stop(gpui::rgb(0xd9dde3), 0.),
-                linear_color_stop(gpui::rgb(0x2a2f3a), 1.),
-            ))
-            .p(px(16.))
+            .child(gpui::img(HORIZON.clone()).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Cover))
+            .p(px(hud::MARGIN))
             .flex()
             .flex_col()
             .when(h == 0, |d| d.items_start())
@@ -109,18 +113,7 @@ impl Menu {
             .when(v == 0, |d| d.justify_start())
             .when(v == 1, |d| d.justify_center())
             .when(v == 2, |d| d.justify_end())
-            .child(hud::hud(&metrics, &cfg, Instant::now()))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(12.))
-                    .when(v == 2 && h == 0, |d| d.top(px(12.)))
-                    .when(!(v == 2 && h == 0), |d| d.bottom(px(12.)))
-                    .px(px(8.))
-                    .rounded(px(8.))
-                    .bg(theme::PANEL)
-                    .child(widgets::caption(t!("metric.sample").into_owned())),
-            );
+            .child(hud::hud(&metrics, &cfg, now));
 
         let style = widgets::segmented(
             "style",
@@ -223,7 +216,9 @@ impl Menu {
             .flex()
             .flex_col()
             .gap(px(16.))
-            .child(widgets::title(t!("overlay.title").into_owned()))
+            .child(div().flex().flex_none().items_center().justify_between()
+                .child(widgets::title(t!("overlay.title").into_owned()))
+                .child(widgets::caption(t!("metric.sample").into_owned()).bg(theme::PANEL).rounded_full().px(px(12.)).py(px(4.))))
             .child(preview)
             .child(widgets::caption(t!("overlay.note").into_owned()))
             .child(div().flex().flex_none().items_start().gap(px(16.)).child(appearance).child(metrics))

@@ -5,11 +5,12 @@ use std::{
     collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use crate::ini::IniFile;
+use crate::{compat, ini::IniFile};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallKind {
@@ -17,11 +18,18 @@ pub enum InstallKind {
     Standalone,
     OptiScaler,
     OptiScalerAddon,
+    /// ANR 1.0 (the FG V.B beta: frame generation only) with its OptiScaler.
+    BetaOptiScaler,
+    BetaAddon,
 }
 
 impl InstallKind {
     pub fn is_optiscaler(self) -> bool {
-        matches!(self, Self::OptiScaler | Self::OptiScalerAddon)
+        matches!(self, Self::OptiScaler | Self::OptiScalerAddon | Self::BetaOptiScaler | Self::BetaAddon)
+    }
+
+    pub fn is_beta(self) -> bool {
+        matches!(self, Self::BetaOptiScaler | Self::BetaAddon)
     }
 }
 
@@ -34,6 +42,8 @@ pub struct Game {
     pub kind: InstallKind,
     pub has_dlss: bool,
     pub anti_cheat: bool,
+    /// The graphics APIs in it, when its files tell.
+    pub build: Option<compat::Build>,
     pub manual: bool,
     /// Wide artwork Steam keeps on this PC.
     pub art: Option<PathBuf>,
@@ -43,6 +53,9 @@ const MAX_DEPTH: usize = 6;
 const NOT_THE_GAME: [&str; 7] =
     ["crash", "setup", "redist", "unins", "launcher", "easyanticheat", "battleye"];
 const ANR_DIR: &str = "OptiScaler/custom/Apex Neural Rendering";
+const BETA_DIR: &str = "OptiScaler/custom/Apex Neural Rendering FG";
+/// What `OptiScaler.ini` calls ANR 1.0. The option table reads and writes it as [`APEX`].
+const BETA_APEX: &str = "Apex Neural Rendering FG";
 
 /// Visits every entry below `dir`, `depth` levels deep.
 fn walk(dir: &Path, depth: usize, visit: &mut impl FnMut(&fs::DirEntry, bool)) {
@@ -64,9 +77,9 @@ struct Scan {
     anti_cheat: bool,
 }
 
-fn scan(root: &Path) -> Scan {
+fn scan(root: &Path, depth: usize) -> Scan {
     let mut found = Scan::default();
-    walk(root, MAX_DEPTH, &mut |entry, is_dir| {
+    walk(root, depth, &mut |entry, is_dir| {
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
         if is_dir {
             found.anti_cheat |= name == "easyanticheat" || name == "battleye";
@@ -79,34 +92,60 @@ fn scan(root: &Path) -> Scan {
         if !name.ends_with(".exe") || NOT_THE_GAME.iter().any(|w| name.contains(w)) {
             return;
         }
-        let Some(dir) = entry.path().parent().map(Path::to_owned) else { return };
         if name.ends_with("-win64-shipping.exe") {
-            found.shipping = Some(dir);
+            found.shipping = Some(entry.path());
             return;
         }
         let size = entry.metadata().map_or(0, |m| m.len());
         if found.biggest.as_ref().is_none_or(|(best, _)| size > *best) {
-            found.biggest = Some((size, dir));
+            found.biggest = Some((size, entry.path()));
         }
     });
     found
 }
 
-/// Folder of the game's `.exe`: the Unreal shipping one, else the biggest that is not a helper.
-pub fn find_exe_dir(root: &Path) -> Option<PathBuf> {
-    let found = scan(root);
-    found.shipping.or(found.biggest.map(|(_, dir)| dir))
+impl Scan {
+    fn executable(self) -> Option<PathBuf> {
+        self.shipping.or_else(|| self.biggest.map(|(_, path)| path))
+    }
 }
 
-/// The add-on's install record, up to 4 levels below the `.exe`.
-fn addon_record(exe_dir: &Path) -> Option<PathBuf> {
+/// Crash reporters, launchers and the like, next to the game's own `.exe`.
+pub fn is_helper(exe: &Path) -> bool {
+    let name = exe.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    NOT_THE_GAME.iter().any(|w| name.contains(w))
+}
+
+/// Only launch executables directly inside the selected game directory.
+pub fn launch_exe(dir: &Path) -> Option<PathBuf> {
+    scan(dir, 1).executable()
+}
+
+/// Folder of the game's `.exe`: the Unreal shipping one, else the biggest that is not a helper.
+pub fn find_exe_dir(root: &Path) -> Option<PathBuf> {
+    scan(root, MAX_DEPTH).executable()?.parent().map(Path::to_owned)
+}
+
+/// An add-on's install record, up to 4 levels below the `.exe`, in a folder `wanted` accepts.
+fn addon_record(exe_dir: &Path, name: &str, wanted: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     let mut record = None;
     walk(exe_dir, 4, &mut |entry, is_dir| {
-        if !is_dir && entry.file_name() == "anr_optiscaler_addon.json" {
+        if !is_dir && entry.file_name() == name && entry.path().parent().is_some_and(&wanted) {
             record = Some(entry.path());
         }
     });
     record
+}
+
+/// Where the add-on of one generation is installed.
+fn addon_dir(exe_dir: &Path, beta: bool) -> Option<PathBuf> {
+    let record = if beta {
+        // The 1.0 full package leaves a record of the same name straight in `OptiScaler`.
+        addon_record(exe_dir, "nr_fg_install.json", |dir| dir.ends_with("Apex Neural Rendering FG"))
+    } else {
+        addon_record(exe_dir, "anr_optiscaler_addon.json", |_| true)
+    };
+    record?.parent().map(Path::to_owned)
 }
 
 /// Every process and its executable. Takes a while: not for the UI thread, and not often.
@@ -117,13 +156,26 @@ pub fn processes() -> Vec<(u32, PathBuf)> {
     system.processes().iter().filter_map(|(pid, p)| Some((pid.as_u32(), p.exe()?.to_owned()))).collect()
 }
 
+/// When a live process started.
+pub fn started(pid: u32) -> Option<SystemTime> {
+    let mut system = System::new().ok()?;
+    let pid = Pid::from_u32(pid);
+    let what = ProcessRefreshKind::nothing();
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, what);
+    Some(UNIX_EPOCH + Duration::from_secs(system.process(pid)?.start_time()))
+}
+
 pub fn install_kind(exe_dir: &Path) -> InstallKind {
     if exe_dir.join("anr/anr.ini").is_file() {
         InstallKind::Standalone
     } else if exe_dir.join("OptiScaler/anr_optiscaler_install.json").is_file() {
         InstallKind::OptiScaler
-    } else if addon_record(exe_dir).is_some() {
+    } else if addon_dir(exe_dir, false).is_some() {
         InstallKind::OptiScalerAddon
+    } else if exe_dir.join("OptiScaler/nr_fg_install.json").is_file() {
+        InstallKind::BetaOptiScaler
+    } else if addon_dir(exe_dir, true).is_some() {
+        InstallKind::BetaAddon
     } else {
         InstallKind::None
     }
@@ -132,19 +184,19 @@ pub fn install_kind(exe_dir: &Path) -> InstallKind {
 impl Game {
     /// Looks at a game folder. `None` when there is no `.exe` to install next to.
     pub fn inspect(id: Option<String>, name: String, root: PathBuf, exe_dir: Option<PathBuf>, manual: bool) -> Option<Game> {
-        let found = scan(&root);
-        let exe_dir = exe_dir
-            .filter(|d| d.is_dir())
-            .or(found.shipping)
-            .or(found.biggest.map(|(_, dir)| dir))?;
+        let found = scan(&root, MAX_DEPTH);
+        let (has_dlss, anti_cheat) = (found.has_dlss, found.anti_cheat);
+        let exe_dir = exe_dir.filter(|d| d.is_dir())
+            .or_else(|| found.executable()?.parent().map(Path::to_owned))?;
         Some(Game {
             id: id.unwrap_or_else(|| format!("path:{}", exe_dir.display())),
             name,
             kind: install_kind(&exe_dir),
+            build: compat::build(&exe_dir),
             root,
             exe_dir,
-            has_dlss: found.has_dlss,
-            anti_cheat: found.anti_cheat,
+            has_dlss,
+            anti_cheat,
             manual,
             art: None,
         })
@@ -221,11 +273,26 @@ impl Layout {
                 Layout { sr: Some(ini.clone()), fg: Some(ini), opti: None, log_dirs: vec![exe_dir.join("anr")] }
             }
             InstallKind::OptiScaler => split(exe_dir.join(ANR_DIR)),
-            InstallKind::OptiScalerAddon => match addon_record(exe_dir).and_then(|r| r.parent().map(Path::to_owned)) {
-                Some(base) => split(base),
-                None => Layout::default(),
-            },
+            InstallKind::BetaOptiScaler => Layout::fg_only(exe_dir, exe_dir.join(BETA_DIR)),
+            InstallKind::OptiScalerAddon => addon_dir(exe_dir, false).map(split).unwrap_or_default(),
+            InstallKind::BetaAddon => {
+                addon_dir(exe_dir, true).map(|base| Layout::fg_only(exe_dir, base)).unwrap_or_default()
+            }
         }
+    }
+
+    fn fg_only(exe_dir: &Path, base: PathBuf) -> Layout {
+        Layout {
+            sr: None,
+            fg: Some(base.join("dlssg/nr_fg.ini")),
+            opti: Some(exe_dir.join("OptiScaler.ini")),
+            log_dirs: vec![base.join("dlssg")],
+        }
+    }
+
+    /// An ANR 1.0 install: no super resolution file behind OptiScaler.
+    pub fn is_beta(&self) -> bool {
+        self.sr.is_none() && self.opti.is_some()
     }
 
     pub fn path(&self, file: File) -> Option<&Path> {
@@ -381,31 +448,38 @@ pub const FIELDS: &[Field] = &[
 
 impl Field {
     pub fn applies_to(&self, kind: InstallKind) -> bool {
-        match self.applies {
+        let applies = match self.applies {
             Applies::All => kind != InstallKind::None,
             Applies::Standalone => kind == InstallKind::Standalone,
             Applies::OptiScaler => kind.is_optiscaler(),
-        }
+        };
+        // ANR 1.0 only reads these keys of its own; the rest are newer.
+        applies
+            && (!kind.is_beta()
+                || self.files == OPTI
+                || matches!(self.id, "max_generated" | "scene_cut" | "path" | "nits_per_unit"))
     }
 
     /// The raw value in the first file that has the key.
     pub fn read(&self, layout: &Layout) -> Option<String> {
         self.files.iter().find_map(|&file| {
             let ini = IniFile::load(layout.path(file)?).ok()?;
-            ini.get(self.section, self.key).map(str::to_owned)
+            let value = ini.get(self.section, self.key)?;
+            Some(if value == BETA_APEX { APEX.0 } else { value }.to_owned())
         })
     }
 
     /// Writes a value the UI chose. Errors carry the file that could not be written.
     pub fn write(&self, layout: &Layout, value: &str) -> Result<(), (PathBuf, io::Error)> {
         let apex = APEX.0;
+        let named = if value == apex && layout.is_beta() { BETA_APEX } else { value };
         let changes: Vec<(Option<&str>, &str, &str)> = match self.control {
             Control::OptiFrameGen if value == apex => {
-                vec![(self.section, "FGInput", "nvngxfg"), (self.section, self.key, apex)]
+                vec![(self.section, "FGInput", "nvngxfg"), (self.section, self.key, named)]
             }
             // 0 means "no limit", which OptiScaler spells `auto`.
             _ if self.id == "fps_limit" && value == "0" => vec![(self.section, self.key, "auto")],
-            _ => vec![(self.section, self.key, value)],
+            _ => vec![(self.section, self.key, named)],
         };
         let mut done: Vec<&Path> = Vec::new();
         for &file in self.files {

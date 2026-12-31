@@ -94,7 +94,7 @@ impl Form {
             (self.package, self.exe_dir.clone(), self.uninstall, self.progress.clone());
         let task = cx.background_spawn(async move {
             let _turn = install::turn();
-            let release = Release::latest()?;
+            let release = Release::of(package)?;
             let folder = release.fetch(package, |p| progress.store((p * 999.) as u32, Ordering::Relaxed))?;
             progress.store(1000, Ordering::Relaxed);
             let script = if uninstall { "uninstall.ps1" } else { "install.ps1" };
@@ -142,12 +142,20 @@ impl Form {
         .detach();
     }
 
-    fn choice(&self, package: Package, name: &str, help: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let chosen = self.package == package;
-        widgets::ghost(("package", package as usize), chosen, cx)
+    fn choice(
+        &self,
+        package: Package,
+        chosen: bool,
+        name: &str,
+        help: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        // The version and the graphics card can lead to the same package: the id tells the two cards apart.
+        widgets::ghost((if help.is_some() { "package" } else { "version" }, package as usize), chosen, cx)
             .flex_1()
-            .h(px(96.))
-            .rounded(px(18.))
+            .min_w_0()
+            .h(px(if help.is_some() { 80. } else { 40. }))
+            .rounded(px(if help.is_some() { 18. } else { 20. }))
             .border_1()
             .border_color(if chosen { theme::TEXT } else { theme::PANEL_BORDER })
             .accessibility_label(t!(name).into_owned())
@@ -168,7 +176,7 @@ impl Form {
                             .when(chosen, |d| d.child(IconName::Check))
                             .child(t!(name).into_owned()),
                     )
-                    .child(widgets::caption(t!(help).into_owned())),
+                    .when_some(help, |d, help| d.child(widgets::caption(t!(help).into_owned()))),
             )
             .on_click(cx.listener(move |form, _, _, cx| {
                 form.package = package;
@@ -188,23 +196,50 @@ impl Render for Form {
             .relative()
             .flex()
             .flex_col()
-            .gap(px(16.))
-            .p(px(24.))
+            .gap(px(12.))
+            .p(px(20.))
             .font_family(theme::FONT)
             .child(material::pane("dialog", &self.scene, 28., material::PANEL, 1.))
             .child(div().relative().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(self.title.clone()));
         if self.uninstall {
             form = form.child(t!("uninstall.body").into_owned());
         } else {
-            form = form.child(widgets::heading(t!("install.gpu").into_owned()));
-            let cards = div().flex().gap(px(8.));
-            form = form.child(if self.addon {
-                cards.child(self.choice(Package::OptiScalerAddon, "install.addon", "install.addon_help", cx))
-            } else {
-                cards
-                    .child(self.choice(Package::Standalone, "install.nvidia", "install.nvidia_help", cx))
-                    .child(self.choice(Package::OptiScalerFull, "install.amd", "install.amd_help", cx))
-            });
+            // ANR 1.0 has no standalone package: every graphics card gets it through OptiScaler.
+            let beta = self.package.is_beta();
+            let current = if self.addon { Package::OptiScalerAddon } else { Package::Standalone };
+            let previous = if self.addon { Package::BetaAddon } else { Package::BetaFull };
+            let newest = if beta { current } else { self.package };
+            form = form.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(widgets::heading(t!("install.version").into_owned()))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(self.choice(newest, !beta, "install.v2", None, cx))
+                            .child(self.choice(previous, beta, "install.v1", None, cx)),
+                    )
+                    .child(widgets::caption(t!(if beta { "install.v1_help" } else { "install.v2_help" }).into_owned())),
+            );
+            let package = self.package;
+            if self.addon {
+                let only = if beta { previous } else { current };
+                let card = self.choice(only, true, "install.addon", Some("install.addon_help"), cx);
+                form = form.child(div().flex().child(card));
+            } else if !beta {
+                let nvidia = package == Package::Standalone;
+                let amd = package == Package::OptiScalerFull;
+                form = form.child(widgets::heading(t!("install.gpu").into_owned())).child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(self.choice(Package::Standalone, nvidia, "install.nvidia", Some("install.nvidia_help"), cx))
+                        .child(self.choice(Package::OptiScalerFull, amd, "install.amd", Some("install.amd_help"), cx)),
+                );
+            }
             form = form.child(
                 widgets::card().gap(px(4.)).child(widgets::caption(t!("install.folder").into_owned())).child(
                     div()
@@ -311,6 +346,7 @@ impl Menu {
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .w(px(520.))
+                .centered()
                 // The form paints its own glass.
                 .p(px(0.))
                 .border_0()

@@ -18,13 +18,17 @@ use crate::{
     ini::IniFile,
 };
 
-const LATEST: &str = "https://api.github.com/repos/apex-compute/ANR/releases/latest";
+const RELEASES: &str = "https://api.github.com/repos/apex-compute/ANR/releases";
+/// ANR 1.0: the last frame-generation-only beta. No release follows it.
+pub const BETA_TAG: &str = "FG-V.B20";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Package {
     Standalone,
     OptiScalerFull,
     OptiScalerAddon,
+    BetaFull,
+    BetaAddon,
 }
 
 impl Package {
@@ -35,7 +39,13 @@ impl Package {
             InstallKind::Standalone => Some(Self::Standalone),
             InstallKind::OptiScaler => Some(Self::OptiScalerFull),
             InstallKind::OptiScalerAddon => Some(Self::OptiScalerAddon),
+            InstallKind::BetaOptiScaler => Some(Self::BetaFull),
+            InstallKind::BetaAddon => Some(Self::BetaAddon),
         }
+    }
+
+    pub fn is_beta(self) -> bool {
+        matches!(self, Self::BetaFull | Self::BetaAddon)
     }
 
     pub fn suffix(self) -> &'static str {
@@ -43,6 +53,8 @@ impl Package {
             Self::Standalone => "-standalone.zip",
             Self::OptiScalerFull => "-optiscaler-full.zip",
             Self::OptiScalerAddon => "-optiscaler-addon.zip",
+            Self::BetaFull => "-full.zip",
+            Self::BetaAddon => "-addon.zip",
         }
     }
 }
@@ -94,7 +106,16 @@ pub struct Release {
 
 impl Release {
     pub fn latest() -> Result<Release, Error> {
-        let text = get(LATEST)?.into_body().read_to_string()?;
+        Release::at("latest")
+    }
+
+    /// The release `package` comes from: the newest one, or the last of ANR 1.0.
+    pub fn of(package: Package) -> Result<Release, Error> {
+        if package.is_beta() { Release::at(&format!("tags/{BETA_TAG}")) } else { Release::latest() }
+    }
+
+    fn at(path: &str) -> Result<Release, Error> {
+        let text = get(&format!("{RELEASES}/{path}"))?.into_body().read_to_string()?;
         let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| Error::Other(e.to_string()))?;
         let assets = json["assets"]
             .as_array()
@@ -262,12 +283,12 @@ pub fn replace(
         InstallKind::None => Vec::new(),
         InstallKind::Standalone => vec![exe_dir.join("_nvngx.dll"), exe_dir.join("anr")],
         // OptiScaler loads under one of these names.
-        InstallKind::OptiScaler => {
+        InstallKind::OptiScaler | InstallKind::BetaOptiScaler => {
             ["OptiScaler", "dxgi.dll", "winmm.dll", "version.dll"].map(|f| exe_dir.join(f)).to_vec()
         }
-        // `<add-on>/dlss/anr_sr.ini`
-        InstallKind::OptiScalerAddon => {
-            layout.sr.iter().filter_map(|p| p.ancestors().nth(2)).map(Path::to_owned).collect()
+        // `<add-on>/dlss/anr_sr.ini`, or `<add-on>/dlssg/nr_fg.ini`
+        InstallKind::OptiScalerAddon | InstallKind::BetaAddon => {
+            layout.sr.iter().chain(&layout.fg).take(1).filter_map(|p| p.ancestors().nth(2)).map(Path::to_owned).collect()
         }
     };
     files.extend(layout.opti.clone());

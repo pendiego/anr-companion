@@ -32,6 +32,9 @@ games.with_anr:
 games.compatible:
   en: "Compatible"
   pt-BR: "Compatíveis"
+games.unverified:
+  en: "Not checked yet"
+  pt-BR: "Ainda não verificados"
 games.other:
   en: "Others"
   pt-BR: "Outros"
@@ -56,6 +59,27 @@ game.no_dlss:
 game.install:
   en: "Install ANR"
   pt-BR: "Instalar ANR"
+game.install_anyway:
+  en: "Install anyway"
+  pt-BR: "Instalar mesmo assim"
+compat.works:
+  en: "Compatible: this game uses DirectX 12 or Vulkan."
+  pt-BR: "Compatível: este jogo usa DirectX 12 ou Vulkan."
+compat.unknown:
+  en: "It is not known yet whether ANR works in this game. Before installing, play it for a minute with ANR Companion open: the answer shows up here."
+  pt-BR: "Ainda não dá para saber se o ANR funciona neste jogo. Antes de instalar, jogue por um minuto com o ANR Companion aberto: a resposta aparece aqui."
+compat.never:
+  en: "ANR does not work in this game: it needs DirectX 12 or Vulkan, and the game was made without them. Forcing it only shows a black screen."
+  pt-BR: "O ANR não funciona neste jogo: ele precisa de DirectX 12 ou Vulkan, e o jogo foi feito sem eles. Forçar só resulta em tela preta."
+compat.uninstall:
+  en: "It is best to uninstall it here."
+  pt-BR: "O melhor é desinstalar o ANR daqui."
+compat.option:
+  en: "ANR needs DirectX 12 or Vulkan, and this game starts without them. In Steam, open the game's Properties and add this to the launch options:\n%{option}"
+  pt-BR: "O ANR precisa de DirectX 12 ou Vulkan, e este jogo abre sem eles. Na Steam, abra as Propriedades do jogo e coloque isto nas opções de inicialização:\n%{option}"
+compat.switch:
+  en: "ANR needs DirectX 12 or Vulkan, and this game ran without them. Look for DirectX 12 in the game's graphics settings. If it is not there, ANR does not work in this game."
+  pt-BR: "O ANR precisa de DirectX 12 ou Vulkan, e este jogo rodou sem eles. Procure DirectX 12 nas opções gráficas do jogo. Se não houver, o ANR não funciona nele."
 game.uninstall:
   en: "Uninstall ANR"
   pt-BR: "Desinstalar ANR"
@@ -77,6 +101,12 @@ game.restart:
 game.open_opti:
   en: "Open OptiScaler.ini"
   pt-BR: "Abrir OptiScaler.ini"
+game.play:
+  en: "Play"
+  pt-BR: "Jogar"
+game.launch_failed:
+  en: "Could not start the game. Check the executable folder."
+  pt-BR: "Não foi possível iniciar o jogo. Confira a pasta do executável."
 game.running:
   en: "Running"
   pt-BR: "Rodando"
@@ -98,6 +128,12 @@ kind.optiscaler:
 kind.addon:
   en: "ANR in your OptiScaler"
   pt-BR: "ANR no seu OptiScaler"
+kind.beta:
+  en: "ANR 1.0 with OptiScaler"
+  pt-BR: "ANR 1.0 com OptiScaler"
+kind.beta_addon:
+  en: "ANR 1.0 in your OptiScaler"
+  pt-BR: "ANR 1.0 no seu OptiScaler"
 group.features:
   en: "Features"
   pt-BR: "Recursos"
@@ -299,12 +335,18 @@ hud.waiting:
 hud.inactive:
   en: "ANR inactive"
   pt-BR: "ANR inativo"
+hud.wrong_api:
+  en: "ANR needs DirectX 12"
+  pt-BR: "ANR requer DirectX 12"
 hud.rec:
   en: "REC"
   pt-BR: "REC"
 warning.inactive:
   en: "ANR is not running: %{reason}"
   pt-BR: "O ANR não está rodando: %{reason}"
+warning.not_loaded:
+  en: "the game did not load it, or DLSS is off"
+  pt-BR: "o jogo não carregou o ANR, ou o DLSS está desligado"
 overlay.title:
   en: "Overlay"
   pt-BR: "Overlay"
@@ -476,6 +518,21 @@ update.failed:
 update.not_restored:
   en: "%{error}\nThe previous files could not all be put back (%{lost}). A copy is in %{copy}"
   pt-BR: "%{error}\nNem todos os arquivos anteriores voltaram (%{lost}). Há uma cópia em %{copy}"
+install.version:
+  en: "Which ANR version?"
+  pt-BR: "Qual versão do ANR?"
+install.v2:
+  en: "ANR 2.0"
+  pt-BR: "ANR 2.0"
+install.v2_help:
+  en: "Upscaling, ray reconstruction and frame generation. Latest release."
+  pt-BR: "Upscaling, ray reconstruction e frame generation. Versão mais nova."
+install.v1:
+  en: "ANR 1.0"
+  pt-BR: "ANR 1.0"
+install.v1_help:
+  en: "Frame generation only (FG V.B20). Gets no updates."
+  pt-BR: "Só frame generation (FG V.B20). Sem atualizações."
 install.title:
   en: "Install ANR into %{game}"
   pt-BR: "Instalar ANR em %{game}"
@@ -555,11 +612,11 @@ error.config:
   en: "The settings file was invalid and was kept as config.invalid.toml."
   pt-BR: "O arquivo de configuração estava inválido e foi guardado como config.invalid.toml."
 tray.open:
-  en: "Open"
-  pt-BR: "Abrir"
+  en: "Open ANR Companion"
+  pt-BR: "Abrir ANR Companion"
 tray.overlay:
-  en: "Overlay"
-  pt-BR: "Overlay"
+  en: "Show overlay"
+  pt-BR: "Mostrar overlay"
 tray.quit:
   en: "Quit"
   pt-BR: "Sair"
