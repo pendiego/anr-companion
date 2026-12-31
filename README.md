@@ -32,9 +32,9 @@
 ## Features
 
 - **One library:** Steam games are listed for you. Add any other game by its folder.
-- **One-click ANR:** install, update, and remove ANR with its official scripts.
+- **One-click ANR:** install, update, and remove ANR with its official scripts. The app finds the right folder and the right package for you.
 - **Per-game settings:** super resolution, ray reconstruction, frame generation, quality, recording, and OptiScaler.
-- **Compatibility check:** know whether a game runs on an API that ANR supports.
+- **Compatibility check:** know whether a game runs on an API that ANR supports, and why ANR is not running when it is not.
 - **In-game overlay:** real and estimated FPS, 1% low, ANR cost, and a frame-time graph.
 
 ## Start a game
@@ -58,7 +58,7 @@ To remove ANR from a game, use the uninstall control on that game's page.
 | Official release | Latest | FG V.B20 (beta) |
 | Frame generation | Yes | Yes |
 | Super resolution and ray reconstruction | Yes | No |
-| Installs as | Standalone or with OptiScaler | With OptiScaler |
+| Installs as | With OptiScaler | With OptiScaler |
 | Automatic updates | Yes | No |
 
 "ANR 1.0" and "ANR 2.0" are the names ANR Companion uses, not Apex release names. To switch versions, uninstall ANR from the game first.
@@ -71,6 +71,21 @@ ANR needs a game that runs on DirectX 12 or Vulkan. In other games it never load
 - **Other games:** play for about a minute with ANR Companion open. The app sees which graphics API the game uses and remembers it. It skips games with an anti-cheat until ANR is in them.
 
 The result appears on the game's page. If the game only needs a different setting, the page tells you which one. The overlay shows **ANR needs DirectX 12** when you play with the wrong graphics API.
+
+### When ANR does not run
+
+There is no graphics card to pick. ANR goes in with OptiScaler on NVIDIA, AMD, and Intel, because most games only accept an NGX library signed by NVIDIA and ignore ANR on its own. If the game already has your OptiScaler, only ANR is added to it.
+
+While a game runs, ANR Companion looks at the libraries it loaded and tells you what is wrong:
+
+| What the page says | What to do |
+| --- | --- |
+| DLSS is off | Turn on DLSS in the game's graphics settings. |
+| The game does not accept ANR the way it is installed | Close the game. The app reinstalls ANR in another way and keeps your settings. |
+| There is an ANR in a folder the game does not use | Close the game. The app moves ANR to the folder the game runs from. |
+| The anti-cheat keeps it out | Uninstall ANR from this game. |
+
+These repairs happen on their own while **automatic updates** are on. In a game with an anti-cheat, the app never changes anything by itself: use **Fix** on the game's page.
 
 ## Use the overlay
 
@@ -89,7 +104,7 @@ Live metrics come from ANR logs. **Real FPS** measures the game's frame rate bef
 
 ### Menu and capture
 
-The glass menu uses Steam artwork on the desktop. Over a game, it samples the game window only while the menu is open. This lets the menu appear in Sunshine, Parsec, and OBS. The performance overlay itself never captures the game.
+The glass menu uses a neutral studio backdrop on the desktop. Over a game, it samples the game window only while the menu is open. This lets the menu appear in Sunshine, Parsec, and OBS. The performance overlay itself never captures the game.
 
 ### Windows tray
 

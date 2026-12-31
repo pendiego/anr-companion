@@ -10,7 +10,7 @@ use std::{
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use crate::{compat, ini::IniFile};
+use crate::{compat, ini::IniFile, state::lower};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallKind {
@@ -40,18 +40,22 @@ pub struct Game {
     pub root: PathBuf,
     pub exe_dir: PathBuf,
     pub kind: InstallKind,
+    /// Every folder below `root` with an ANR of ours, by its install record.
+    pub installs: Vec<PathBuf>,
     pub has_dlss: bool,
     pub anti_cheat: bool,
     /// The graphics APIs in it, when its files tell.
     pub build: Option<compat::Build>,
     pub manual: bool,
-    /// Wide artwork Steam keeps on this PC.
-    pub art: Option<PathBuf>,
 }
 
 const MAX_DEPTH: usize = 6;
-const NOT_THE_GAME: [&str; 7] =
-    ["crash", "setup", "redist", "unins", "launcher", "easyanticheat", "battleye"];
+const NOT_THE_GAME: [&str; 9] =
+    ["crash", "setup", "redist", "unins", "installer", "launcher", "easyanticheat", "battleye", "start_protected"];
+/// The names OptiScaler can load under, in the order to try them.
+pub const PROXIES: [&str; 3] = ["dxgi.dll", "winmm.dll", "version.dll"];
+const OPTI_RECORD: &str = "OptiScaler/anr_optiscaler_install.json";
+const BETA_RECORD: &str = "OptiScaler/nr_fg_install.json";
 const ANR_DIR: &str = "OptiScaler/custom/Apex Neural Rendering";
 const BETA_DIR: &str = "OptiScaler/custom/Apex Neural Rendering FG";
 /// What `OptiScaler.ini` calls ANR 1.0. The option table reads and writes it as [`APEX`].
@@ -72,8 +76,10 @@ fn walk(dir: &Path, depth: usize, visit: &mut impl FnMut(&fs::DirEntry, bool)) {
 #[derive(Default)]
 struct Scan {
     shipping: Option<PathBuf>,
-    biggest: Option<(u64, PathBuf)>,
-    has_dlss: bool,
+    others: Vec<(u64, PathBuf)>,
+    /// Folders with the game's own DLSS.
+    dlss: HashSet<PathBuf>,
+    installs: Vec<PathBuf>,
     anti_cheat: bool,
 }
 
@@ -81,32 +87,49 @@ fn scan(root: &Path, depth: usize) -> Scan {
     let mut found = Scan::default();
     walk(root, depth, &mut |entry, is_dir| {
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        let path = entry.path();
+        let Some(dir) = path.parent() else { return };
+        found.anti_cheat |= ["easyanticheat", "battleye", "beservice", "start_protected_game"]
+            .iter()
+            .any(|w| name.starts_with(w));
         if is_dir {
-            found.anti_cheat |= name == "easyanticheat" || name == "battleye";
+            let ours = match name.as_str() {
+                "anr" => path.join("anr_standalone_install.json").is_file(),
+                "optiscaler" => dir.join(OPTI_RECORD).is_file() || dir.join(BETA_RECORD).is_file(),
+                _ => false,
+            };
+            if ours {
+                found.installs.push(dir.to_owned());
+            }
             return;
         }
-        if name == "sl.interposer.dll" || (name.starts_with("nvngx_dlss") && name.ends_with(".dll")) {
-            // ANR ships its own nvngx_dlss*.dll under OptiScaler/custom.
-            found.has_dlss |= !entry.path().components().any(|c| c.as_os_str() == "OptiScaler");
+        // ANR ships its own nvngx_dlss*.dll under OptiScaler/custom.
+        if is_dlss(&name) && !path.components().any(|c| c.as_os_str() == "OptiScaler") {
+            found.dlss.insert(dir.to_owned());
         }
         if !name.ends_with(".exe") || NOT_THE_GAME.iter().any(|w| name.contains(w)) {
             return;
         }
         if name.ends_with("-win64-shipping.exe") {
-            found.shipping = Some(entry.path());
+            found.shipping = Some(path);
             return;
         }
-        let size = entry.metadata().map_or(0, |m| m.len());
-        if found.biggest.as_ref().is_none_or(|(best, _)| size > *best) {
-            found.biggest = Some((size, entry.path()));
-        }
+        found.others.push((entry.metadata().map_or(0, |m| m.len()), path));
     });
     found
 }
 
+/// A library that only a game with DLSS has, in lower case.
+fn is_dlss(name: &str) -> bool {
+    name == "sl.interposer.dll" || (name.starts_with("nvngx_dlss") && name.ends_with(".dll"))
+}
+
 impl Scan {
+    /// Next to DLSS first: a bigger `.exe` elsewhere is a tool, an installer or the DirectX 11 build.
     fn executable(self) -> Option<PathBuf> {
-        self.shipping.or_else(|| self.biggest.map(|(_, path)| path))
+        let Scan { shipping, others, dlss, .. } = self;
+        let best = others.into_iter().max_by_key(|(size, exe)| (exe.parent().is_some_and(|d| dlss.contains(d)), *size));
+        shipping.or(best.map(|(_, path)| path))
     }
 }
 
@@ -121,7 +144,7 @@ pub fn launch_exe(dir: &Path) -> Option<PathBuf> {
     scan(dir, 1).executable()
 }
 
-/// Folder of the game's `.exe`: the Unreal shipping one, else the biggest that is not a helper.
+/// Folder of the game's `.exe`: the Unreal shipping one, else one next to DLSS, else the biggest that is no helper.
 pub fn find_exe_dir(root: &Path) -> Option<PathBuf> {
     scan(root, MAX_DEPTH).executable()?.parent().map(Path::to_owned)
 }
@@ -156,6 +179,12 @@ pub fn processes() -> Vec<(u32, PathBuf)> {
     system.processes().iter().filter_map(|(pid, p)| Some((pid.as_u32(), p.exe()?.to_owned()))).collect()
 }
 
+/// Whether anything in a game's folder is running.
+pub fn is_open(root: &Path) -> bool {
+    let root = lower(root);
+    processes().iter().any(|(_, exe)| lower(exe).starts_with(&root))
+}
+
 /// When a live process started.
 pub fn started(pid: u32) -> Option<SystemTime> {
     let mut system = System::new().ok()?;
@@ -168,11 +197,11 @@ pub fn started(pid: u32) -> Option<SystemTime> {
 pub fn install_kind(exe_dir: &Path) -> InstallKind {
     if exe_dir.join("anr/anr.ini").is_file() {
         InstallKind::Standalone
-    } else if exe_dir.join("OptiScaler/anr_optiscaler_install.json").is_file() {
+    } else if exe_dir.join(OPTI_RECORD).is_file() {
         InstallKind::OptiScaler
     } else if addon_dir(exe_dir, false).is_some() {
         InstallKind::OptiScalerAddon
-    } else if exe_dir.join("OptiScaler/nr_fg_install.json").is_file() {
+    } else if exe_dir.join(BETA_RECORD).is_file() {
         InstallKind::BetaOptiScaler
     } else if addon_dir(exe_dir, true).is_some() {
         InstallKind::BetaAddon
@@ -181,41 +210,74 @@ pub fn install_kind(exe_dir: &Path) -> InstallKind {
     }
 }
 
+/// The library through which an install gets into the game. `None` for an OptiScaler that is not ours.
+pub fn entry(exe_dir: &Path, kind: InstallKind) -> Option<String> {
+    let record = match kind {
+        InstallKind::Standalone => return Some("_nvngx.dll".into()),
+        InstallKind::OptiScaler => OPTI_RECORD,
+        InstallKind::BetaOptiScaler => BETA_RECORD,
+        _ => return None,
+    };
+    let json: Option<serde_json::Value> =
+        fs::read(exe_dir.join(record)).ok().and_then(|text| serde_json::from_slice(&text).ok());
+    Some(json.and_then(|j| Some(j["proxy"].as_str()?.to_owned())).unwrap_or_else(|| PROXIES[0].into()))
+}
+
+/// Whether there is an OptiScaler here that did not come with ANR.
+pub fn other_optiscaler(exe_dir: &Path) -> bool {
+    exe_dir.join("OptiScaler.ini").is_file()
+        && !exe_dir.join(OPTI_RECORD).is_file()
+        && !exe_dir.join(BETA_RECORD).is_file()
+}
+
+/// Whether a process has DLSS loaded, by the paths of its libraries: only the game itself does.
+pub fn runs_dlss(modules: &[String]) -> bool {
+    modules.iter().any(|m| is_dlss(&compat::file_name(m).to_ascii_lowercase()))
+}
+
+/// How a game the user added is known, by the folder of its `.exe`.
+pub fn manual_id(exe_dir: &Path) -> String {
+    format!("path:{}", exe_dir.display())
+}
+
 impl Game {
     /// Looks at a game folder. `None` when there is no `.exe` to install next to.
     pub fn inspect(id: Option<String>, name: String, root: PathBuf, exe_dir: Option<PathBuf>, manual: bool) -> Option<Game> {
-        let found = scan(&root, MAX_DEPTH);
-        let (has_dlss, anti_cheat) = (found.has_dlss, found.anti_cheat);
+        let mut found = scan(&root, MAX_DEPTH);
+        let (has_dlss, anti_cheat) = (!found.dlss.is_empty(), found.anti_cheat);
+        let installs = std::mem::take(&mut found.installs);
         let exe_dir = exe_dir.filter(|d| d.is_dir())
             .or_else(|| found.executable()?.parent().map(Path::to_owned))?;
         Some(Game {
-            id: id.unwrap_or_else(|| format!("path:{}", exe_dir.display())),
+            id: id.unwrap_or_else(|| manual_id(&exe_dir)),
             name,
             kind: install_kind(&exe_dir),
             build: compat::build(&exe_dir),
             root,
             exe_dir,
+            installs,
             has_dlss,
             anti_cheat,
             manual,
-            art: None,
         })
+    }
+
+    /// Another folder below `root` turned out to be the one the game runs from.
+    pub fn run_from(&mut self, exe_dir: PathBuf) {
+        self.kind = install_kind(&exe_dir);
+        self.build = compat::build(&exe_dir);
+        self.exe_dir = exe_dir;
+    }
+
+    /// Installs in folders the game does not run from: they do nothing there.
+    pub fn strays(&self) -> impl Iterator<Item = &PathBuf> {
+        let here = lower(&self.exe_dir);
+        self.installs.iter().filter(move |dir| lower(dir) != here)
     }
 
     pub fn layout(&self) -> Layout {
         Layout::of(&self.exe_dir, self.kind)
     }
-}
-
-/// `library_hero.jpg`, straight in the game's cache folder or one level down in newer clients.
-fn steam_art(steam: &Path, app_id: u32) -> Option<PathBuf> {
-    let cache = steam.join("appcache/librarycache");
-    let folder = cache.join(app_id.to_string());
-    let nested = fs::read_dir(&folder).into_iter().flatten().flatten().map(|e| e.path().join("library_hero.jpg"));
-    [folder.join("library_hero.jpg"), cache.join(format!("{app_id}_library_hero.jpg"))]
-        .into_iter()
-        .chain(nested)
-        .find(|path| path.is_file())
 }
 
 /// Steam games plus the folders the user added. A missing Steam is an empty list, not an error.
@@ -234,9 +296,8 @@ pub fn discover(manual: &[(String, PathBuf, Option<PathBuf>)]) -> Vec<Game> {
                     continue;
                 }
                 let root = library.resolve_app_dir(&app);
-                let art = steam_art(steam.path(), app.app_id);
                 let game = Game::inspect(Some(format!("steam:{}", app.app_id)), name, root, None, false);
-                games.extend(game.map(|game| Game { art, ..game }));
+                games.extend(game);
             }
         }
     }
@@ -379,7 +440,7 @@ const SR: &[File] = &[File::Sr];
 const FG: &[File] = &[File::Fg];
 const BOTH: &[File] = &[File::Sr, File::Fg];
 const OPTI: &[File] = &[File::Opti];
-const APEX: (&str, &str) = ("Apex Neural Rendering", "Apex Neural Rendering");
+pub const APEX: (&str, &str) = ("Apex Neural Rendering", "Apex Neural Rendering");
 
 const fn field(id: &'static str, group: Group, files: &'static [File], key: &'static str, control: Control) -> Field {
     Field { id, group, applies: Applies::All, files, section: None, key, control }
@@ -496,4 +557,27 @@ impl Field {
 
 pub fn fields(kind: InstallKind) -> impl Iterator<Item = &'static Field> {
     FIELDS.iter().filter(move |f| f.applies_to(kind))
+}
+
+/// The settings of an install, by option, to carry over to another.
+pub fn settings(kind: InstallKind, layout: &Layout) -> Vec<(&'static str, String)> {
+    fields(kind).filter_map(|f| Some((f.id, f.read(layout)?))).collect()
+}
+
+/// Writes what [`settings`] read, where this install has the same option.
+pub fn restore(kind: InstallKind, layout: &Layout, settings: &[(&str, String)]) {
+    for field in fields(kind) {
+        let Some((_, value)) = settings.iter().find(|(id, _)| *id == field.id) else { continue };
+        let value = match (field.control, value.as_str()) {
+            // On its own, ANR spells this switch as a number.
+            (Control::OptiFrameGen, "0") => "None",
+            (Control::OptiFrameGen, "1") => APEX.0,
+            (_, value) => value,
+        };
+        if field.read(layout).as_deref() != Some(value)
+            && let Err((path, error)) = field.write(layout, value)
+        {
+            log::warn!("{}: {error}", path.display());
+        }
+    }
 }

@@ -279,7 +279,20 @@ fn screens() {
                 });
             }
         }
-        h.cx.update(|cx| state.update(cx, |state, _| state.games.iter_mut().for_each(|g| g.build = None)));
+        // ANR on its own, and the game never took it in.
+        h.cx.update(|cx| state.update(cx, |state, _| state.games.iter_mut().for_each(|g| g.build = Some(Build::Modern))));
+        h.menu(&format!("{lang}-repair"), &state, (880., 600.), false, |menu, _, cx| {
+            menu.select("test:Cyberpunk 2077".into(), cx)
+        });
+        h.cx.update(|cx| state.update(cx, |state, _| {
+            for game in &mut state.games {
+                (game.build, game.anti_cheat) = (None, true);
+            }
+        }));
+        h.menu(&format!("{lang}-anti-cheat"), &state, (880., 600.), false, |menu, _, cx| {
+            menu.select("test:The Witcher 3: Wild Hunt Complete Edition".into(), cx)
+        });
+        h.cx.update(|cx| state.update(cx, |state, _| state.games.iter_mut().for_each(|g| g.anti_cheat = false)));
 
         state_running(&mut h, &state);
         h.menu(&format!("{lang}-running-over-game"), &state, (1600., 900.), true, |_, _, _| {});
@@ -302,7 +315,7 @@ fn screens() {
         });
         h.cx.update(|cx| state.update(cx, |state, _| {
             let progress = Arc::new(420.into());
-            state.updating = Some(Updating { game: "test:Alan Wake 2".into(), progress });
+            state.updating = Some(Updating { game: "test:Alan Wake 2".into(), repair: false, progress });
         }));
         h.menu(&format!("{lang}-update-downloading"), &state, (880., 600.), false, |menu, _, cx| {
             menu.select("test:Alan Wake 2".into(), cx)

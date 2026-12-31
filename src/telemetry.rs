@@ -34,6 +34,8 @@ pub struct Metrics {
     pub output: Option<(u32, u32)>,
     pub recording_since: Option<Instant>,
     pub warning: Option<String>,
+    /// The game has been running for a while and ANR never wrote a log.
+    pub silent: bool,
     /// The game uses a graphics API that ANR does not support.
     pub wrong_api: bool,
     pub history: VecDeque<f32>,
@@ -165,6 +167,11 @@ struct Tail {
     partial: Vec<u8>,
     /// Last write of the newest file, as of the last read.
     modified: Option<SystemTime>,
+}
+
+/// Whether ANR ever ran from this folder.
+pub fn has_log(dir: &Path) -> bool {
+    Tail::new(dir, "", ".log").newest().is_some()
 }
 
 impl Tail {
@@ -316,6 +323,7 @@ impl Monitor {
             if self.logs.iter().chain(&self.csv).any(|t| t.modified.is_some_and(|at| at >= since)) {
                 self.silent_since = None;
             } else if since.elapsed().is_ok_and(|age| age > LOAD_GRACE) {
+                view.silent = true;
                 view.warning = Some(t!("warning.not_loaded").into_owned());
             }
         }

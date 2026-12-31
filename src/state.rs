@@ -14,10 +14,20 @@ use crate::{
     config::{Config, ManualGame},
     game::{self, Field, Game, InstallKind},
     hotkeys::{self, Action},
+    install::{Package, Plan},
     selfupdate::SelfUpdate,
-    telemetry::{Metrics, Monitor},
+    telemetry::{self, Metrics, Monitor},
     updater::{Latest, Updating},
 };
+
+/// Whether a running game took in the library ANR comes through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Loaded {
+    Yes,
+    No,
+    /// Windows does not let anyone look: an anti-cheat guards the game.
+    Hidden,
+}
 
 pub struct AppState {
     pub config: Config,
@@ -34,6 +44,8 @@ pub struct AppState {
     pub metrics: Metrics,
     /// Whether the current game is using DirectX 12 or Vulkan, once known.
     api_now: Option<bool>,
+    /// The same for ANR's library.
+    loaded: Option<Loaded>,
     monitor: Option<Monitor>,
     /// Games whose settings changed while they were running.
     pub restart_needed: HashSet<String>,
@@ -82,6 +94,7 @@ impl AppState {
             hud_on: true,
             metrics: Metrics::default(),
             api_now: None,
+            loaded: None,
             monitor: None,
             restart_needed: HashSet::new(),
             capturing: false,
@@ -117,6 +130,12 @@ impl AppState {
 
     pub fn set_games(&mut self, games: Vec<Game>) {
         self.games = games;
+        for game in &mut self.games {
+            let known = self.config.games.get(&game.id).and_then(|g| g.exe_dir.clone());
+            if let Some(dir) = known.filter(|d| d.is_dir()) {
+                game.run_from(dir);
+            }
+        }
         let ids: Vec<String> = self.games.iter().map(|g| g.id.clone()).collect();
         for id in ids {
             if self.hud_enabled(&id) {
@@ -170,22 +189,74 @@ impl AppState {
         let fresh =
             Game::inspect(Some(g.id.clone()), g.name.clone(), g.root.clone(), Some(g.exe_dir.clone()), g.manual);
         if let Some(fresh) = fresh {
-            self.games[old] = Game { art: g.art.clone(), ..fresh };
+            self.games[old] = fresh;
         }
         if self.current.as_ref().is_some_and(|c| c.0 == id) {
             self.set_current(None);
         }
     }
 
+    /// The game runs from `exe_dir`: the user said so, or it was seen running there.
     pub fn set_exe_dir(&mut self, id: &str, exe_dir: PathBuf) {
         let Some(game) = self.games.iter_mut().find(|g| g.id == id) else { return };
-        game.kind = game::install_kind(&exe_dir);
-        game.build = compat::build(&exe_dir);
-        game.exe_dir = exe_dir.clone();
+        game.run_from(exe_dir.clone());
+        let entry = self.config.games.entry(id.to_owned()).or_default();
+        // What was learned about ANR in the other folder says nothing about this one.
+        (entry.loads, entry.refused) = (false, Vec::new());
+        entry.exe_dir = Some(exe_dir.clone());
         if let Some(manual) = self.config.manual_games.iter_mut().find(|m| m.root == game.root) {
+            // The next start names the game after this folder.
+            let entry = entry.clone();
+            self.config.games.insert(game::manual_id(&exe_dir), entry);
             manual.exe_dir = Some(exe_dir);
-            self.save_config();
         }
+        self.save_config();
+    }
+
+    /// What to install in a game, and the name OptiScaler takes there. `None` when every name failed or is taken.
+    pub fn package(&self, game: &Game, beta: bool) -> Option<(Package, Option<&'static str>)> {
+        // Somebody else's setup: only add to it.
+        if game::other_optiscaler(&game.exe_dir) {
+            return Some((if beta { Package::BetaAddon } else { Package::OptiScalerAddon }, None));
+        }
+        let refused = |name: &str| {
+            self.config.games.get(&game.id).is_some_and(|g| g.refused.iter().any(|r| r.eq_ignore_ascii_case(name)))
+        };
+        let free = |name: &&str| !refused(name) && !game.exe_dir.join(name).exists();
+        let proxy = game::PROXIES.into_iter().find(free)?;
+        Some((if beta { Package::BetaFull } else { Package::OptiScalerFull }, Some(proxy)))
+    }
+
+    /// How to get ANR going where it sits in the wrong folder or the game does not take it in.
+    pub fn repair(&self, id: &str) -> Option<Plan> {
+        let game = self.game(id)?;
+        let compat = self.compat(id);
+        if matches!(compat, Compat::Never | Compat::Switch(_)) {
+            return None;
+        }
+        let known = self.config.games.get(id);
+        let refused = match game.kind {
+            // Games ask for NVIDIA's signature on this library, and fall back to the driver's in silence. The few
+            // that do not leave a log.
+            InstallKind::Standalone => {
+                compat == Compat::Works
+                    && !known.is_some_and(|g| g.loads)
+                    && !game.layout().log_dirs.iter().any(|dir| telemetry::has_log(dir))
+            }
+            kind => game::entry(&game.exe_dir, kind).is_some_and(|name| known.is_some_and(|g| g.refused.contains(&name))),
+        };
+        let mut remove: Vec<PathBuf> = game.strays().cloned().collect();
+        if refused {
+            remove.insert(0, game.exe_dir.clone());
+        }
+        let beta = game::install_kind(remove.first()?).is_beta();
+        let install = if refused || game.kind == InstallKind::None { Some(self.package(game, beta)?) } else { None };
+        Some(Plan { install, remove })
+    }
+
+    /// Whether the app may repair a game on its own. Where there is an anti-cheat, the user decides.
+    pub fn repairs_itself(&self, id: &str) -> bool {
+        self.config.auto_update && self.game(id).is_some_and(|g| !g.anti_cheat) && !self.update_failed.contains(id)
     }
 
     /// The newest release, when this game's ANR is another one. An install made outside the app has no known
@@ -200,7 +271,9 @@ impl AppState {
     /// Called after an install script succeeds.
     pub fn installed(&mut self, id: &str, version: String) {
         // A fresh install has its own stock values.
-        self.config.games.entry(id.to_owned()).or_default().saved.clear();
+        let entry = self.config.games.entry(id.to_owned()).or_default();
+        entry.saved.clear();
+        entry.loads = false;
         self.updated(id, version);
     }
 
@@ -223,6 +296,7 @@ impl AppState {
         if let Some(entry) = self.config.games.get_mut(id) {
             entry.version = None;
             entry.saved.clear();
+            entry.loads = false;
             self.save_config();
         }
         self.restart_needed.remove(id);
@@ -319,6 +393,7 @@ impl AppState {
         });
         self.metrics = Metrics::default();
         self.api_now = None;
+        self.loaded = None;
         self.focused = false;
         self.current = current;
     }
@@ -331,8 +406,84 @@ impl AppState {
     /// The game whose graphics API this process shows. Leaves alone what has an anti-cheat, unless ANR is there.
     pub fn drawn_by(&self, exe: &Path) -> Option<&Game> {
         let dir = lower(exe.parent()?);
-        let game = self.games.iter().find(|g| lower(&g.exe_dir) == dir)?;
-        (!game::is_helper(exe) && (!game.anti_cheat || game.kind != InstallKind::None)).then_some(game)
+        self.inspectable(exe).filter(|g| lower(&g.exe_dir) == dir)
+    }
+
+    /// The game a process belongs to, when the app may look inside it.
+    pub fn inspectable(&self, exe: &Path) -> Option<&Game> {
+        let path = lower(exe);
+        let game = self.games.iter().find(|g| path.starts_with(lower(&g.root)))?;
+        let has_anr = game.kind != InstallKind::None || game.strays().next().is_some();
+        (!game::is_helper(exe) && (!game.anti_cheat || has_anr)).then_some(game)
+    }
+
+    /// Learns from the libraries a running process loaded, by full path: where the game runs from, what it draws
+    /// with and whether ANR got in. `settled` is when what is missing by now is not coming; `front` is whether its
+    /// window is in front. True when something is news.
+    pub fn inspect(&mut self, pid: u32, exe: &Path, modules: &[String], settled: bool, front: bool) -> bool {
+        let mut news = false;
+        let (Some(game), Some(dir)) = (self.inspectable(exe), exe.parent()) else { return false };
+        if lower(dir) != lower(&game.exe_dir) {
+            // An anti-cheat hides the libraries: then the window is the only sign that this is the game.
+            let game_runs_here = if modules.is_empty() { settled && front } else { game::runs_dlss(modules) };
+            if !game_runs_here {
+                return false;
+            }
+            let id = game.id.clone();
+            self.set_exe_dir(&id, dir.to_owned());
+            news = true;
+        }
+        let modern = compat::modern_api(modules);
+        if let Some(modern) = modern.filter(|&modern| modern || settled) {
+            news |= self.set_api(pid, exe, modern);
+        }
+        news | self.see_entry(pid, modules, settled, modern == Some(true))
+    }
+
+    /// Whether ANR's library got into the current game.
+    fn see_entry(&mut self, pid: u32, modules: &[String], settled: bool, modern: bool) -> bool {
+        let Some((id, _)) = self.current.clone().filter(|c| c.1 == pid) else { return false };
+        let Some(game) = self.game(&id) else { return false };
+        let (kind, dir) = (game.kind, game.exe_dir.clone());
+        let Some(name) = game::entry(&dir, kind) else { return false };
+        let library = lower(&dir.join(&name));
+        let loaded = if modules.iter().any(|m| lower(Path::new(m)) == library) {
+            Loaded::Yes
+        } else if !settled {
+            return false;
+        } else if modules.is_empty() {
+            Loaded::Hidden
+        } else if modern {
+            Loaded::No
+        } else {
+            return false;
+        };
+        let entry = self.config.games.entry(id).or_default();
+        let before = (entry.loads, entry.refused.clone());
+        match loaded {
+            Loaded::Yes => {
+                entry.loads = true;
+                entry.refused.retain(|r| *r != name);
+            }
+            Loaded::No if kind != InstallKind::Standalone && !entry.refused.contains(&name) => entry.refused.push(name),
+            _ => {}
+        }
+        if before != (entry.loads, entry.refused.clone()) {
+            self.save_config();
+        }
+        self.loaded.replace(loaded) != Some(loaded)
+    }
+
+    /// Why the current game, running for a while, has nothing from ANR. A locale key.
+    pub fn silence(&self) -> &'static str {
+        let Some((id, _)) = &self.current else { return "warning.not_loaded" };
+        match self.loaded {
+            Some(Loaded::Yes) => "warning.dlss_off",
+            Some(Loaded::No) if self.repair(id).is_some() => "warning.refused",
+            Some(Loaded::No) => "warning.no_way",
+            Some(Loaded::Hidden) if self.game(id).is_some_and(|g| g.anti_cheat) => "warning.anti_cheat",
+            _ => "warning.not_loaded",
+        }
     }
 
     /// Remembers what a running game draws with. True when that is news.
@@ -361,6 +512,9 @@ impl AppState {
                 Compat::Switch(_) => self.api_now == Some(false),
                 Compat::Works | Compat::Unknown => false,
             });
+        if metrics.silent {
+            metrics.warning = Some(t!(self.silence()).into_owned());
+        }
         let changed = metrics != self.metrics || metrics.recording_since.is_some();
         self.metrics = metrics;
         changed

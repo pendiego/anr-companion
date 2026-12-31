@@ -182,29 +182,6 @@ impl Menu {
         .detach();
     }
 
-    /// Puts the selected game's artwork behind the desktop window.
-    fn load_art(&mut self, cx: &mut Context<Self>) {
-        if self.over_game {
-            return;
-        }
-        let Some(id) = self.selected.clone() else { return };
-        let art = self.state.read(cx).game(&id).and_then(|g| g.art.clone());
-        let task = cx.background_spawn(async move {
-            Arc::new(art.and_then(|path| Backdrop::load(&path)).unwrap_or_else(Backdrop::studio))
-        });
-        cx.spawn(async move |menu, cx| {
-            let backdrop = task.await;
-            let _ = menu.update(cx, |menu, cx| {
-                // Another game may have been picked meanwhile.
-                if menu.selected.as_ref() == Some(&id) {
-                    menu.scene.set(backdrop);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     fn liquid(&mut self, id: &'static str) -> Liquid {
         self.liquids.entry(id).or_default().clone()
     }
@@ -232,6 +209,7 @@ impl Menu {
                 .current
                 .as_ref()
                 .map(|c| c.0.clone())
+                .or_else(|| state.games.iter().find(|g| state.running.contains(&g.id)).map(|g| g.id.clone()))
                 .or_else(|| state.games.iter().find(|g| g.kind != InstallKind::None).map(|g| g.id.clone()))
                 .or_else(|| state.games.iter().find(|g| g.has_dlss).map(|g| g.id.clone()));
             if let Some(id) = first {
@@ -258,7 +236,6 @@ impl Menu {
 
     pub fn select(&mut self, id: String, cx: &mut Context<Self>) {
         self.selected = Some(id);
-        self.load_art(cx);
         self.sliders.clear();
         self.reload(cx);
     }

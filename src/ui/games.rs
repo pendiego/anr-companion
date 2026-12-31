@@ -318,17 +318,19 @@ impl Menu {
             .mx(px(-10.))
             .px(px(10.));
 
-        if !installed {
+        // In a folder the game does not use: there is something to repair, not to install.
+        let astray = !installed && game.strays().next().is_some();
+        if !installed && !astray {
             let id = game.id.clone();
             let note = match compat {
+                _ if game.anti_cheat => Some("game.anti_cheat"),
                 Compat::Works if game.has_dlss => Some("compat.works"),
-                // Nothing is looked up in games with an anti-cheat.
-                Compat::Unknown if !game.anti_cheat => Some("compat.unknown"),
+                Compat::Unknown => Some("compat.unknown"),
                 _ => None,
             };
             let (go, label) = match problem {
-                None => (true, "game.install"),
-                Some(_) => (false, "game.install_anyway"),
+                None if !game.anti_cheat => (true, "game.install"),
+                _ => (false, "game.install_anyway"),
             };
             body = body.child(
                 widgets::card()
@@ -502,13 +504,14 @@ impl Menu {
                         })
                         .labelled(),
                     ),
+                );
+        }
+        if installed || astray {
+            footer = footer.child(div().flex_1()).child(widgets::plate("uninstall", false, 36., cx, |button| {
+                action(button.icon(IconName::Trash), t!("game.uninstall").into_owned()).on_click(
+                    cx.listener(move |menu, _, window, cx| menu.open_uninstall(id2.clone(), window, cx)),
                 )
-                .child(div().flex_1())
-                .child(widgets::plate("uninstall", false, 36., cx, |button| {
-                    action(button.icon(IconName::Trash), t!("game.uninstall").into_owned()).on_click(
-                        cx.listener(move |menu, _, window, cx| menu.open_uninstall(id2.clone(), window, cx)),
-                    )
-                }));
+            }));
         }
 
         div()
@@ -529,29 +532,51 @@ impl Menu {
             .into_any_element()
     }
 
-    /// A new ANR for this game: on its way, waiting for the game to close, or a button away.
+    /// What is about to change in this game's ANR: under way, waiting for the game to close, or a button away.
     fn update_banner(&self, id: &str, running: bool, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let state = self.state.read(cx);
-        let version = state.outdated(id)?.to_owned();
+        let plan = state.repair(id);
+        let version = state.outdated(id).unwrap_or_default().to_owned();
         if let Some(updating) = state.updating.as_ref().filter(|u| u.game == id) {
-            let text = match updating.progress.load(Ordering::Relaxed) {
-                1000 => t!("update.running", version = version),
-                progress => t!("update.downloading", version = version, percent = progress / 10),
+            let text = match (updating.repair, updating.progress.load(Ordering::Relaxed)) {
+                (true, progress) => t!("repair.running", percent = progress / 10),
+                (false, 1000) => t!("update.running", version = version),
+                (false, progress) => t!("update.downloading", version = version, percent = progress / 10),
             };
             return Some(banner(IconName::Download, text.into_owned()));
+        }
+        let (state_, id_, busy) = (self.state.clone(), id.to_owned(), state.updating.is_some());
+        if let Some(plan) = plan {
+            let here = state.game(id).is_some_and(|g| plan.remove.contains(&g.exe_dir));
+            let why = t!(if here { "repair.refused" } else { "repair.folder" });
+            if running {
+                let then = t!(if state.repairs_itself(id) { "repair.after" } else { "repair.close" });
+                return Some(banner(IconName::TriangleAlert, format!("{why} {then}")));
+            }
+            return Some(banner(IconName::TriangleAlert, why.into_owned()).child(
+                widgets::plate("repair", true, 36., cx, |button| {
+                    button
+                        .disabled(busy)
+                        .label(t!("repair.go").into_owned())
+                        .on_click(move |_, _, cx| updater::repair(&state_, id_.clone(), cx))
+                })
+                .dim(busy),
+            ));
+        }
+        if version.is_empty() {
+            return None;
         }
         if running {
             let itself = state.config.auto_update && !state.update_failed.contains(id);
             let text = if itself { "update.after" } else { "update.close" };
             return Some(banner(IconName::Download, t!(text, version = version).into_owned()));
         }
-        let (state, id, busy) = (self.state.clone(), id.to_owned(), state.updating.is_some());
         Some(banner(IconName::Download, t!("update.available", version = version).into_owned()).child(
             widgets::plate("update", true, 36., cx, |button| {
                 button
                     .disabled(busy)
                     .label(t!("update.go").into_owned())
-                    .on_click(move |_, _, cx| updater::start(&state, id.clone(), cx))
+                    .on_click(move |_, _, cx| updater::start(&state_, id_.clone(), cx))
             })
             .dim(busy),
         ))

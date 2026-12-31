@@ -36,9 +36,14 @@ pub fn judge(build: Option<Build>, seen: Option<bool>) -> Compat {
     }
 }
 
+/// The last part of a Windows path, wherever this runs.
+pub fn file_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or_default()
+}
+
 /// Whether a process with these modules draws with DirectX 12 or Vulkan. `None` when they do not tell.
 pub fn modern_api(modules: &[String]) -> Option<bool> {
-    let has = |name: &str| modules.iter().any(|m| m.eq_ignore_ascii_case(name));
+    let has = |name: &str| modules.iter().any(|m| file_name(m).eq_ignore_ascii_case(name));
     let old = ["d3d11.dll", "d3d10.dll", "d3d9.dll", "opengl32.dll"].into_iter().any(has);
     match (has("d3d12.dll"), has("vulkan-1.dll")) {
         (true, _) => Some(true),

@@ -380,24 +380,24 @@ mod windows_impl {
         Some(OsString::from_wide(&path[..length as usize]).into())
     }
 
-    /// File names of the libraries a process has loaded. Empty when Windows denies access.
+    /// Full paths of the libraries a process has loaded. Empty when Windows denies access.
     pub fn modules(pid: u32) -> Vec<String> {
-        let mut names = Vec::new();
+        let mut paths = Vec::new();
         let mut entry = MODULEENTRY32W { dwSize: size_of::<MODULEENTRY32W>() as u32, ..Default::default() };
         // SAFETY: `entry` carries its own size; the snapshot is closed before returning.
         unsafe {
             let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) else {
-                return names;
+                return paths;
             };
             let mut found = Module32FirstW(snapshot, &mut entry);
             while found.is_ok() {
-                let name = entry.szModule.split(|&c| c == 0).next().unwrap_or_default();
-                names.push(String::from_utf16_lossy(name));
+                let path = entry.szExePath.split(|&c| c == 0).next().unwrap_or_default();
+                paths.push(String::from_utf16_lossy(path));
                 found = Module32NextW(snapshot, &mut entry);
             }
             let _ = CloseHandle(snapshot);
         }
-        names
+        paths
     }
 
     pub fn restore_foreground(window: WindowHandleRaw) {
