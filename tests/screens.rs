@@ -9,6 +9,7 @@ use std::{
 };
 
 use anr_companion::{
+    compat::Build,
     config::{GameConfig, HudStyle, Language},
     game::{Game, InstallKind},
     glass::Backdrop,
@@ -243,7 +244,7 @@ fn screens() {
     for language in [Language::PtBr, Language::En] {
         let lang = language.locale();
         let state = h.state(language);
-        for (w, ht) in [(1120., 720.), (880., 600.)] {
+        for (w, ht) in [(1200., 800.), (880., 600.)] {
             for (page, name) in [
                 (Page::Games, "games"),
                 (Page::Overlay, "overlay"),
@@ -264,6 +265,15 @@ fn screens() {
             menu.select("test:Hogwarts Legacy".into(), cx);
             menu.expand_all(cx);
         });
+        for (build, name) in [(Build::Modern, "works"), (Build::Optional("-force-d3d12"), "option"), (Build::Old, "never")] {
+            h.cx.update(|cx| state.update(cx, |state, _| state.games.iter_mut().for_each(|g| g.build = Some(build))));
+            for (game, installed) in [("The Witcher 3: Wild Hunt Complete Edition", "bare"), ("Hogwarts Legacy", "anr")] {
+                h.menu(&format!("{lang}-compat-{name}-{installed}"), &state, (880., 600.), false, |menu, _, cx| {
+                    menu.select(format!("test:{game}"), cx)
+                });
+            }
+        }
+        h.cx.update(|cx| state.update(cx, |state, _| state.games.iter_mut().for_each(|g| g.build = None)));
 
         state_running(&mut h, &state);
         h.menu(&format!("{lang}-running-over-game"), &state, (1600., 900.), true, |_, _, _| {});
@@ -292,13 +302,28 @@ fn screens() {
             menu.select("test:Alan Wake 2".into(), cx)
         });
 
+        h.cx.update(|cx| state.update(cx, |state, _| {
+            state.config.hud.style = HudStyle::Card;
+            state.config.hud.scale = 160;
+        }));
+        h.menu(&format!("{lang}-overlay-card"), &state, (880., 600.), false, |menu, _, cx| {
+            menu.go(Page::Overlay, cx)
+        });
+
         let data = live_metrics();
         let mut recording = data.clone();
         recording.recording_since = Some(Instant::now());
         let mut warning = data.clone();
         warning.warning = Some("no program".into());
-        let cases =
-            [("data", data), ("nodata", Metrics::default()), ("recording", recording), ("warning", warning)];
+        let mut wrong_api = Metrics::default();
+        wrong_api.wrong_api = true;
+        let cases = [
+            ("data", data),
+            ("nodata", Metrics::default()),
+            ("recording", recording),
+            ("warning", warning),
+            ("wrong-api", wrong_api),
+        ];
         for (style, style_name) in [(HudStyle::Pill, "pill"), (HudStyle::Card, "card")] {
             for (case, metrics) in &cases {
                 for (color, on) in [(0xffffff, "white"), (0x000000, "black")] {

@@ -1,34 +1,96 @@
+<p align="center">
+  <img src="assets/impulso-tray.png" width="32" height="32" alt="">
+</p>
+
 # ANR Companion
 
-A better overlay and settings menu for Apex Neural Rendering (ANR), in Rust with GPUI. Windows only; it runs
-next to the game, so the game must be in **borderless window**. Metrics come from ANR's logs.
+Manage [Apex Neural Rendering (ANR)](https://apexcompute.com/neural-rendering) settings for each game, launch it, and check performance without leaving the game. ANR Companion runs alongside your game on Windows. The interface is available in English and Brazilian Portuguese.
 
-- F11 shows or hides the overlay, Ctrl+F11 opens the menu (over the game or on the desktop).
-- Per game: ANR features, frame generation, quality, recording and OptiScaler options; install and uninstall
-  with the official scripts of the latest ANR release (downloaded on demand and checked against `SHA256SUMS.txt`).
+**Independent project.** Apex Compute does not make or endorse ANR Companion. The app does not include ANR binaries.
 
-The menu is liquid glass: its edges bend the running game, live, and on the desktop the selected game's Steam
-artwork. The picture comes from the game's own window, so the menu still shows up in Sunshine, Parsec and OBS.
-It is captured only while the menu is open; the overlay never captures anything.
+> [!IMPORTANT]
+> Use ANR Companion only with single-player or offline games. Select **Borderless Window** in the game's display settings so the overlay can appear.
 
-ANR itself is kept up to date in the games that have it: a new release is looked for at start and every 6 hours, and
-installed once the game is closed, keeping your settings. If it fails, the previous files come back. Turn it off in
-Settings; each game's page then offers an Update button.
+![Games library with the Play button, feature switches, and frame generation settings for the selected game](docs/games.webp)
 
-Use it only in single-player or offline games.
+## Start a game
 
-Unofficial: not made or endorsed by Apex Compute. It ships none of ANR's files; they come from its official releases.
+1. Run `anr-companion.exe`. To build it yourself, see [Build from source](#build-from-source).
+2. Open **Games** and select a Steam game. If it is missing, choose **Add game** and select its folder.
+3. If the game needs ANR, select **Install ANR**. Review the installation options before you continue.
 
-## Build
+   You can install **ANR 2.0** (the latest release: super resolution, ray reconstruction and frame generation) or **ANR 1.0** (the FG V.B20 beta: frame generation only, through OptiScaler, never updated automatically). To switch versions, uninstall ANR from the game first.
+4. Choose the features you want for this game. Options include super resolution, ray reconstruction, frame generation, quality, recording, and OptiScaler settings.
+5. Select **Play**. Steam games launch through Steam. For games you add manually, the app looks for an executable in the selected game directory.
 
-Everything runs in the container of `dev/Dockerfile`:
+To remove ANR from a game, use the uninstall control on that game's page.
+
+### Check that ANR works in a game
+
+ANR needs a game that runs on DirectX 12 or Vulkan. In other games it never loads. ANR Companion checks this for you:
+
+- **Unity games:** the app reads the supported graphics APIs from the game's files, before you install anything.
+- **Other games:** play for about a minute with ANR Companion open. The app sees which graphics API the game uses and remembers it. It skips games with an anti-cheat until ANR is in them.
+
+The result appears on the game's page. If the game only needs a different setting, the page tells you which one. The overlay shows **ANR needs DirectX 12** when you play with the wrong graphics API.
+
+## Use the overlay
+
+| Default shortcut | Action |
+| --- | --- |
+| <kbd>F11</kbd> | Show or hide the overlay while the game has focus. |
+| <kbd>Ctrl</kbd> + <kbd>F11</kbd> | Open the menu over the game or on the desktop. |
+
+Change the key combinations under **Shortcuts**. To hide the overlay for one title, turn off **Overlay in this game** on its **Games** page.
+
+![Overlay preview with sample FPS, frame generation multiplier, and ANR cost in the upper-right corner](docs/overlay.webp)
+
+In **Overlay**, select **Pill** for a compact readout or **Card** for more detail. Choose the position, size, opacity, accent color, and metrics. The preview uses sample data, so you can adjust it before you launch a game.
+
+Live metrics come from ANR logs. **Real FPS** measures the game's frame rate before frame generation. **Estimated FPS** includes generated frames. The card can also show the 1% low, ANR cost in milliseconds, input and output resolutions, and a frame-time graph.
+
+### Menu and capture
+
+The glass menu uses Steam artwork on the desktop. Over a game, it samples the game window only while the menu is open. This lets the menu appear in Sunshine, Parsec, and OBS. The performance overlay itself never captures the game.
+
+### Windows tray
+
+Double-click the **Impulso** icon to reopen ANR Companion. Right-click it to choose **Open ANR Companion**, **Show overlay**, or **Quit**. Enable **Start with Windows** in **Settings** to start directly in the tray.
+
+## How ANR updates work
+
+ANR Companion downloads the official [ANR release](https://github.com/apex-compute/ANR/releases) on demand. It checks the download against `SHA256SUMS.txt` and uses the official scripts to install or remove ANR.
+
+The app checks for new ANR releases at startup and every six hours. It waits for the game to close before updating ANR and keeps your settings. If the update fails, it restores the previous files.
+
+To control when each game receives an update, disable automatic updates in **Settings**. Use **Update** on the game's page instead.
+
+## Build from source
+
+The app uses Rust and GPUI. The commands below use Docker on Linux to build a standalone Windows x64 executable. The first run builds the development image from [`dev/Dockerfile`](dev/Dockerfile).
 
 ```sh
-dev/run.sh cargo test --profile dev-fast # logic tests, and screenshots in target/screens/ (SCREENS=hud,overlay for some)
-dev/shaders.sh                           # once per GPUI version (Windows: dev/shaders.ps1)
 dev/run.sh cargo xwin build --profile dev-fast --target x86_64-pc-windows-msvc
 ```
 
-The result is `target/x86_64-pc-windows-msvc/dev-fast/anr-companion.exe`, a single file.
+Output: `target/x86_64-pc-windows-msvc/dev-fast/anr-companion.exe`. The executable includes the app icon. You do not need to copy the `assets` folder alongside it.
 
-`assets/fonts/` holds Inter (SIL Open Font License, see `assets/fonts/LICENSE.txt`).
+The repository includes compiled shaders. When you change the GPUI version, regenerate them once with `dev/shaders.sh` on Linux or `dev/shaders.ps1` on Windows.
+
+### Tests and screenshots
+
+```sh
+# Run the logic tests and render the interface.
+dev/run.sh cargo test --profile dev-fast
+
+# Render only the English Games and Overlay screens at the default window size.
+SCREENS=en-1200-games,en-1200-overlay dev/run.sh cargo test --profile dev-fast --test screens -- --exact screens
+```
+
+The renderer writes PNG files to `target/screens/`. The default desktop window is 1200 × 800. The screenshot tests also cover the minimum size of 880 × 600.
+
+## Design and licensing
+
+**Impulso** is the original mark for ANR Companion. The mint (`#62F5CD`) symbol appears in the title bar. The [tray icon](assets/impulso-tray.png) and [Windows icon](assets/impulso.ico) use a graphite (`#101820`) background for contrast. The [SVG master](assets/impulso.svg) is available for scaling.
+
+See the [project license](LICENSE). The bundled Inter typeface uses the [SIL Open Font License](assets/fonts/LICENSE.txt).

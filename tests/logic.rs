@@ -7,6 +7,7 @@ use std::{
 };
 
 use anr_companion::{
+    compat::{self, Build, Compat},
     config::{Config, Saved},
     game::{Game, InstallKind, fields},
     glass::{Backdrop, Lens, Look, Pane},
@@ -157,6 +158,25 @@ fn telemetry_tail_handles_cut_lines_and_new_logs() {
 }
 
 #[test]
+fn telemetry_warns_when_the_game_never_loads_anr() {
+    let t = Temp::new("not-loaded");
+    let log = t.file("anr/anr-1.log", b"");
+    let ago = |secs| std::time::SystemTime::now() - Duration::from_secs(secs);
+    fs::File::options().write(true).open(&log).unwrap().set_modified(ago(3600)).unwrap();
+    let monitor = |started| Monitor::new(&[t.0.join("anr")]).game_started(started);
+    let warning = |m: &mut Monitor| m.poll(Instant::now()).warning;
+
+    // Still loading, or the start time is unknown.
+    assert_eq!(warning(&mut monitor(Some(ago(5)))), None);
+    assert_eq!(warning(&mut monitor(None)), None);
+    // Only a previous session's log: warn until this one writes.
+    let mut silent = monitor(Some(ago(120)));
+    assert!(warning(&mut silent).is_some());
+    fs::write(&log, b"loaded\n").unwrap();
+    assert_eq!(warning(&mut silent), None);
+}
+
+#[test]
 fn telemetry_csv_outranks_the_log() {
     let t = Temp::new("csv");
     let mut rows = String::from("at_ms,real_interval_ms,cpu_ms,index,count\n");
@@ -184,6 +204,12 @@ fn game_detects_each_install_kind() {
             Some("OptiScaler/custom/Apex Neural Rendering/anr_optiscaler_addon.json"),
             InstallKind::OptiScalerAddon,
         ),
+        ("beta", Some("OptiScaler/nr_fg_install.json"), InstallKind::BetaOptiScaler),
+        (
+            "beta-addon",
+            Some("OptiScaler/custom/Apex Neural Rendering FG/nr_fg_install.json"),
+            InstallKind::BetaAddon,
+        ),
     ];
     for (name, marker, kind) in cases {
         let t = Temp::new(name);
@@ -200,10 +226,148 @@ fn game_detects_each_install_kind() {
         assert!(game.has_dlss && game.anti_cheat, "{name}");
         assert_eq!(game.layout().anr_inis().len(), match kind {
             InstallKind::None => 0,
-            InstallKind::Standalone => 1,
+            InstallKind::Standalone | InstallKind::BetaOptiScaler | InstallKind::BetaAddon => 1,
             _ => 2,
         });
     }
+}
+
+/// A `globalgamemanagers` the way Unity writes it, with what precedes the API list cut short.
+fn unity_settings(version: u32, apis: &[u32]) -> Vec<u8> {
+    let words = |values: &[u32]| values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    let mut settings = words(&[10]);
+    settings.extend(b"2022.3.8f1\0\0");
+    settings.extend(words(&[0, apis.len() as u32]));
+    settings.extend(words(apis));
+
+    let wide = version >= 22;
+    let mut meta = b"2022.3.8f1\0".to_vec();
+    meta.extend(words(&[19]));
+    meta.push(0);
+    meta.extend(words(&[3]));
+    for (class, hashes) in [(129u32, 16), (114, 32), (141, 16)] {
+        meta.extend(class.to_le_bytes());
+        meta.extend(vec![0xAB; 3 + hashes]);
+    }
+    meta.extend(words(&[2]));
+    let header = if wide { 48 } else { 20 };
+    for (start, size, kind) in [(0u32, 8, 0u32), (8, settings.len() as u32, 2)] {
+        meta.resize((header + meta.len()).next_multiple_of(4) - header, 0);
+        meta.extend(1u64.to_le_bytes());
+        meta.extend(start.to_le_bytes());
+        meta.extend(if wide { vec![0; 4] } else { vec![] });
+        meta.extend(words(&[size, kind]));
+    }
+
+    let objects = (header + meta.len()) as u32;
+    let mut file = vec![0; header];
+    file[8..12].copy_from_slice(&version.to_be_bytes());
+    let at = if wide { 36 } else { 12 };
+    file[at..at + 4].copy_from_slice(&objects.to_be_bytes());
+    file.extend(meta);
+    file.extend([0xCD; 8]);
+    file.extend(settings);
+    file
+}
+
+#[test]
+fn compat_reads_what_a_unity_game_was_built_for() {
+    let t = Temp::new("unity");
+    let build = |settings: &[u8]| {
+        t.file("Game_Data/globalgamemanagers", settings);
+        compat::build(&t.0)
+    };
+    for version in [21, 22, 23] {
+        for (apis, expected) in [
+            (&[2][..], Build::Old),
+            (&[2, 17], Build::Old),
+            (&[18, 2], Build::Modern),
+            (&[21], Build::Modern),
+            (&[2, 18], Build::Optional("-force-d3d12")),
+            (&[2, 21], Build::Optional("-force-vulkan")),
+            // The end of this one also reads as the list `[17, 21]`.
+            (&[18, 2, 17, 21], Build::Modern),
+        ] {
+            assert_eq!(build(&unity_settings(version, apis)), Some(expected), "{version} {apis:?}");
+        }
+    }
+    // Damaged or unknown files say nothing, and never panic.
+    let good = unity_settings(22, &[2]);
+    for end in 0..good.len() {
+        assert_eq!(build(&good[..end]), None, "{end}");
+    }
+    assert_eq!(build(&[0xFF; 400]), None);
+    assert_eq!(compat::build(&t.0.join("nowhere")), None);
+}
+
+#[test]
+fn compat_reads_the_running_game() {
+    let api = |names: &[&str]| compat::modern_api(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+    assert_eq!(api(&["ntdll.dll"]), None);
+    assert_eq!(api(&["dxgi.dll", "D3D11.dll", "nvngx_dlss.dll"]), Some(false));
+    assert_eq!(api(&["d3d11.dll", "D3D12.dll"]), Some(true));
+    assert_eq!(api(&["vulkan-1.dll"]), Some(true));
+    // An overlay's Vulkan, or a Vulkan game with DirectX around: no guess.
+    assert_eq!(api(&["d3d11.dll", "vulkan-1.dll"]), None);
+}
+
+#[test]
+fn compat_warns_about_the_wrong_graphics_api() {
+    let t = Temp::new("compat");
+    let game = |name: &str, apis: Option<&[u32]>, installed: bool| {
+        exe(&t, &format!("{name}/game.exe"), 10);
+        exe(&t, &format!("{name}/UnityCrashHandler64.exe"), 20);
+        if let Some(apis) = apis {
+            t.file(&format!("{name}/game_Data/globalgamemanagers"), &unity_settings(22, apis));
+        }
+        if installed {
+            t.fixture(&format!("{name}/anr/anr.ini"), "anr.ini");
+        }
+        Game::inspect(Some(name.into()), name.into(), t.0.join(name), None, true).unwrap()
+    };
+    let games = || {
+        vec![
+            game("dx11", Some(&[2]), true),
+            game("both", Some(&[2, 18]), true),
+            game("other", None, true),
+            game("bare", None, false),
+        ]
+    };
+    let mut state = AppState::new(t.0.join("config.toml"));
+    state.set_games(games());
+    assert_eq!(state.compat("dx11"), Compat::Never);
+    assert_eq!(state.compat("both"), Compat::Switch(Some("-force-d3d12")));
+    assert_eq!(state.compat("other"), Compat::Unknown);
+
+    let run = |state: &mut AppState, name: &str, modern: Option<bool>| {
+        let (exe, crash) = (t.0.join(name).join("game.exe"), t.0.join(name).join("UnityCrashHandler64.exe"));
+        state.set_processes([].into_iter());
+        state.set_processes([(8, crash.as_path()), (7, exe.as_path())].into_iter());
+        assert!(!state.set_api(8, &crash, true), "a crash handler is not the game");
+        if let Some(modern) = modern {
+            state.set_api(7, &exe, modern);
+        }
+        state.poll_metrics();
+        state.metrics.wrong_api
+    };
+    // Never: from the start, and also when forced into DirectX 12.
+    assert!(run(&mut state, "dx11", None));
+    assert_eq!(state.current, Some(("dx11".into(), 7)));
+    assert!(run(&mut state, "dx11", Some(true)));
+    // The others: only once this run showed the wrong one.
+    assert!(!run(&mut state, "both", None));
+    assert!(run(&mut state, "both", Some(false)));
+    assert!(!run(&mut state, "both", Some(true)));
+    assert_eq!(state.compat("both"), Compat::Works);
+    assert!(run(&mut state, "other", Some(false)));
+    assert_eq!(state.compat("other"), Compat::Switch(None));
+    assert!(!run(&mut state, "other", None), "last time says nothing about this run");
+
+    // Learned before installing, and remembered.
+    assert!(state.set_api(9, &t.0.join("bare/game.exe"), false));
+    let mut again = AppState::new(t.0.join("config.toml"));
+    again.set_games(games());
+    assert_eq!(again.compat("bare"), Compat::Switch(None));
 }
 
 #[test]
@@ -212,6 +376,10 @@ fn game_prefers_the_shipping_exe() {
     exe(&t, "Engine/big.exe", 1000);
     exe(&t, "G/Binaries/Win64/G-Win64-Shipping.exe", 10);
     assert_eq!(anr_companion::game::find_exe_dir(&t.0), Some(t.0.join("G/Binaries/Win64")));
+    let dir = t.0.join("G/Binaries/Win64");
+    exe(&t, "G/Binaries/Win64/setup.exe", 2000);
+    assert_eq!(anr_companion::game::launch_exe(&dir), Some(dir.join("G-Win64-Shipping.exe")));
+    assert_eq!(anr_companion::game::launch_exe(&t.0), None);
 }
 
 #[test]
@@ -239,6 +407,28 @@ fn game_fields_write_the_right_files() {
     assert_eq!(get("FGNvngxReplacement").as_deref(), Some("Apex Neural Rendering"));
     field("fps_limit").write(&layout, "0").unwrap();
     assert_eq!(field("fps_limit").read(&layout).as_deref(), Some("auto"));
+}
+
+#[test]
+fn anr_1_installs_keep_their_names_and_are_never_updated() {
+    let t = Temp::new("beta-fields");
+    exe(&t, "game.exe", 10);
+    t.file("OptiScaler/nr_fg_install.json", b"{}");
+    t.fixture("OptiScaler/custom/Apex Neural Rendering FG/dlssg/nr_fg.ini", "nr_fg.ini");
+    let opti = t.fixture("OptiScaler.ini", "OptiScaler.ini");
+    let mut state = AppState::new(t.0.join("config.toml"));
+    state.latest = Latest::Ready(install::Release { tag: "v2".into(), assets: Vec::new() }.into());
+    state.set_games(vec![Game::inspect(Some("g".into()), "g".into(), t.0.clone(), None, true).unwrap()]);
+    assert_eq!(state.outdated("g"), None);
+
+    let layout = state.games[0].layout();
+    let ids: Vec<_> = fields(InstallKind::BetaOptiScaler).map(|f| f.id).collect();
+    assert!(!ids.contains(&"sr") && ids.contains(&"max_generated") && ids.contains(&"fg"));
+    let fg = fields(InstallKind::BetaOptiScaler).find(|f| f.id == "fg").unwrap();
+    fg.write(&layout, "Apex Neural Rendering").unwrap();
+    let ini = IniFile::load(&opti).unwrap();
+    assert_eq!(ini.get(Some("FrameGen"), "FGNvngxReplacement"), Some("Apex Neural Rendering FG"));
+    assert_eq!(fg.read(&layout).as_deref(), Some("Apex Neural Rendering"));
 }
 
 fn package(t: &Temp, entries: &[&str]) -> (PathBuf, String) {

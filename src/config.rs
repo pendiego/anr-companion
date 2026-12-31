@@ -144,13 +144,16 @@ pub struct GameConfig {
     /// ANR release this app installed here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// Whether it used DirectX 12 or Vulkan the last time it ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modern_api: Option<bool>,
     #[serde(skip_serializing_if = "Saved::is_empty")]
     pub saved: Saved,
 }
 
 impl Default for GameConfig {
     fn default() -> Self {
-        GameConfig { hud_enabled: true, version: None, saved: Saved::new() }
+        GameConfig { hud_enabled: true, version: None, modern_api: None, saved: Saved::new() }
     }
 }
 

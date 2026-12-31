@@ -444,13 +444,23 @@ impl Render for Menu {
                     ),
             )
         } else {
+            static IMPULSO: std::sync::LazyLock<Arc<gpui::Image>> = std::sync::LazyLock::new(|| {
+                Arc::new(gpui::Image::from_bytes(
+                    gpui::ImageFormat::Png,
+                    include_bytes!("../../assets/impulso.png").to_vec(),
+                ))
+            });
             root.child(material::window_glass(&self.scene)).child(
                 div()
                     .relative()
                     .size_full()
                     .flex()
                     .flex_col()
-                    .child(TitleBar::new().child(widgets::caption(t!("app.name").into_owned())))
+                    .child(TitleBar::new().child(
+                        div().flex().items_center().gap(px(8.))
+                            .child(gpui::img(IMPULSO.clone()).size(px(24.)))
+                            .child(div().font_weight(gpui::FontWeight::MEDIUM).child(t!("app.name").into_owned())),
+                    ))
                     .child(div().flex_none().flex().justify_center().pb(px(16.)).child(rail))
                     .child(
                         div()

@@ -11,11 +11,14 @@ use std::{
 };
 
 use regex::Regex;
+use rust_i18n::t;
 
 /// Measurements older than this show as `—`, never as 0.
 pub const STALE: Duration = Duration::from_secs(25);
 pub const HISTORY: usize = 120;
 const FIRST_READ: u64 = 4 << 20;
+/// How long a game may take to load ANR and write its first log.
+const LOAD_GRACE: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Metrics {
@@ -31,6 +34,8 @@ pub struct Metrics {
     pub output: Option<(u32, u32)>,
     pub recording_since: Option<Instant>,
     pub warning: Option<String>,
+    /// The game uses a graphics API that ANR does not support.
+    pub wrong_api: bool,
     pub history: VecDeque<f32>,
     pub updated: Option<Instant>,
     pacing_at: Option<Instant>,
@@ -158,11 +163,14 @@ struct Tail {
     path: PathBuf,
     offset: u64,
     partial: Vec<u8>,
+    /// Last write of the newest file, as of the last read.
+    modified: Option<SystemTime>,
 }
 
 impl Tail {
     fn new(dir: &Path, prefix: &'static str, suffix: &'static str) -> Tail {
-        Tail { dir: dir.to_owned(), prefix, suffix, path: PathBuf::new(), offset: 0, partial: Vec::new() }
+        let (path, partial) = (PathBuf::new(), Vec::new());
+        Tail { dir: dir.to_owned(), prefix, suffix, path, offset: 0, partial, modified: None }
     }
 
     fn newest(&self) -> Option<(SystemTime, u64, PathBuf)> {
@@ -185,6 +193,7 @@ impl Tail {
     /// Complete lines appended since the last call. A cut line waits for the rest.
     fn read(&mut self, line: &mut impl FnMut(&str)) {
         let Some((modified, len, path)) = self.newest() else { return };
+        self.modified = Some(modified);
         if path != self.path {
             let first = self.path.as_os_str().is_empty();
             // A log that was already old when we started belongs to a past session.
@@ -237,6 +246,8 @@ pub struct Monitor {
     /// `(at_ms, real_interval_ms)` of the last 10 s.
     frames: VecDeque<(f64, f32)>,
     metrics: Metrics,
+    /// When the game started, while it has not written a log or CSV since.
+    silent_since: Option<SystemTime>,
 }
 
 impl Monitor {
@@ -247,7 +258,14 @@ impl Monitor {
             columns: None,
             frames: VecDeque::new(),
             metrics: Metrics::default(),
+            silent_since: None,
         }
+    }
+
+    /// Warns when the game, running since `started`, never writes a log: it did not load ANR.
+    pub fn game_started(mut self, started: Option<SystemTime>) -> Monitor {
+        self.silent_since = started;
+        self
     }
 
     pub fn poll(&mut self, now: Instant) -> Metrics {
@@ -293,6 +311,14 @@ impl Monitor {
         for tail in &mut self.logs {
             tail.read(&mut |line| metrics.parse_line(line, now));
         }
-        metrics.view(now)
+        let mut view = metrics.view(now);
+        if let Some(since) = self.silent_since {
+            if self.logs.iter().chain(&self.csv).any(|t| t.modified.is_some_and(|at| at >= since)) {
+                self.silent_since = None;
+            } else if since.elapsed().is_ok_and(|age| age > LOAD_GRACE) {
+                view.warning = Some(t!("warning.not_loaded").into_owned());
+            }
+        }
+        view
     }
 }

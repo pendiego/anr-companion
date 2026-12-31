@@ -22,6 +22,7 @@ use super::{
     widgets,
 };
 use crate::{
+    compat::Compat,
     game::{self, Control, Field, Game, Group, InstallKind},
     theme, updater,
 };
@@ -38,6 +39,8 @@ pub(super) fn kind_key(kind: InstallKind) -> &'static str {
         InstallKind::Standalone => "kind.standalone",
         InstallKind::OptiScaler => "kind.optiscaler",
         InstallKind::OptiScalerAddon => "kind.addon",
+        InstallKind::BetaOptiScaler => "kind.beta",
+        InstallKind::BetaAddon => "kind.beta_addon",
     }
 }
 
@@ -49,6 +52,17 @@ fn latest_log(dirs: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "log"))
         .max_by_key(|p| p.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH))
+}
+
+/// What keeps ANR from working in a game, and what to do about it.
+fn compat_problem(compat: Compat, installed: bool) -> Option<String> {
+    Some(match compat {
+        Compat::Unknown | Compat::Works => return None,
+        Compat::Switch(Some(option)) => t!("compat.option", option = option).into_owned(),
+        Compat::Switch(None) => t!("compat.switch").into_owned(),
+        Compat::Never if installed => format!("{} {}", t!("compat.never"), t!("compat.uninstall")),
+        Compat::Never => t!("compat.never").into_owned(),
+    })
 }
 
 /// One thing to know about the game, above its settings.
@@ -95,17 +109,20 @@ impl Menu {
         let query = self.search.read(cx).value().to_lowercase();
         let state = self.state.read(cx);
         let count = state.games.len();
-        let mut groups: [(&str, Vec<&Game>); 4] =
-            ["games.running", "games.with_anr", "games.compatible", "games.other"].map(|k| (k, Vec::new()));
+        let mut groups: [(&str, Vec<&Game>); 5] =
+            ["games.running", "games.with_anr", "games.compatible", "games.unverified", "games.other"]
+                .map(|k| (k, Vec::new()));
         for game in state.games.iter().filter(|g| g.name.to_lowercase().contains(&query)) {
             let group = if state.running.contains(&game.id) {
                 0
             } else if game.kind != InstallKind::None {
                 1
-            } else if game.has_dlss || game.manual {
-                2
             } else {
-                3
+                match state.compat(&game.id) {
+                    Compat::Works if game.has_dlss || game.manual => 2,
+                    Compat::Unknown if game.has_dlss || game.manual => 3,
+                    _ => 4,
+                }
             };
             groups[group].1.push(game);
         }
@@ -226,6 +243,8 @@ impl Menu {
         let hud_enabled = state.hud_enabled(&game.id);
         let accent = theme::accent(state.config.hud.accent);
         let installed = game.kind != InstallKind::None;
+        let compat = state.compat(&game.id);
+        let problem = compat_problem(compat, installed);
 
         let status = if running {
             "game.running"
@@ -240,16 +259,39 @@ impl Menu {
         }
         let header = div()
             .flex()
-            .items_start()
+            .items_center()
             .justify_between()
             .gap(px(16.))
             .child(
                 div()
                     .min_w_0()
                     .child(widgets::title(game.name.clone()).truncate())
-                    .when(installed || self.over_game, |d| d.child(widgets::caption(subtitle))),
+                    .when(installed || self.over_game, |d| d.child(widgets::caption(subtitle)))
+                    .when(!running && !installed, |d| d.child(widgets::caption(t!(status).into_owned()))),
             )
-            .child(
+            .when(!running, |d| {
+                let steam = game.id.strip_prefix("steam:").and_then(|id| id.parse::<u32>().ok());
+                let dir = game.exe_dir.clone();
+                d.child(widgets::plate("play", true, 40., cx, |button| {
+                    button.icon(IconName::Play).label(t!("game.play").into_owned())
+                        .on_click(cx.listener(move |menu, _, _, cx| {
+                            if let Some(id) = steam {
+                                cx.open_url(&format!("steam://rungameid/{id}"));
+                                return;
+                            }
+                            let started = game::launch_exe(&dir).is_some_and(|exe| {
+                                std::process::Command::new(exe).current_dir(&dir).spawn().is_ok()
+                            });
+                            if !started {
+                                menu.state.update(cx, |state, cx| {
+                                    state.notices.push(t!("game.launch_failed").into_owned());
+                                    cx.notify();
+                                });
+                            }
+                        }))
+                }))
+            })
+            .when(running, |d| d.child(
                 div()
                     .flex_none()
                     .flex()
@@ -262,7 +304,7 @@ impl Menu {
                     .bg(if running { theme::SELECTED } else { theme::CARD })
                     .child(Icon::new(if running { IconName::Play } else { IconName::Circle }).size(px(12.)))
                     .child(t!(status).into_owned()),
-            );
+            ));
 
         let mut body = div()
             .id("game-body")
@@ -278,15 +320,26 @@ impl Menu {
 
         if !installed {
             let id = game.id.clone();
+            let note = match compat {
+                Compat::Works if game.has_dlss => Some("compat.works"),
+                // Nothing is looked up in games with an anti-cheat.
+                Compat::Unknown if !game.anti_cheat => Some("compat.unknown"),
+                _ => None,
+            };
+            let (go, label) = match problem {
+                None => (true, "game.install"),
+                Some(_) => (false, "game.install_anyway"),
+            };
             body = body.child(
                 widgets::card()
                     .gap(px(16.))
                     .items_start()
                     .child(t!("game.no_anr").into_owned())
                     .when(!game.has_dlss, |c| c.child(widgets::caption(t!("game.no_dlss").into_owned())))
+                    .when_some(note, |c, note| c.child(widgets::caption(t!(note).into_owned())))
                     .child(
-                        widgets::plate("install", true, 44., cx, |button| {
-                            button.icon(IconName::Download).label(t!("game.install").into_owned()).on_click(
+                        widgets::plate("install", go, 44., cx, |button| {
+                            button.icon(IconName::Download).label(t!(label).into_owned()).on_click(
                                 cx.listener(move |menu, _, window, cx| menu.open_install(id.clone(), window, cx)),
                             )
                         }),
@@ -325,7 +378,7 @@ impl Menu {
                         IconName::Monitor,
                     )),
             );
-            if let Some(reason) = &m.warning {
+            if let Some(reason) = m.warning.as_ref().filter(|_| problem.is_none()) {
                 body = body.child(
                     widgets::card()
                         .flex_row()
@@ -466,6 +519,7 @@ impl Menu {
             .flex_col()
             .gap(px(16.))
             .child(header)
+            .when_some(problem, |d, text| d.child(banner(IconName::TriangleAlert, text)))
             .when(restart, |d| {
                 d.child(banner(IconName::Info, t!("game.restart").into_owned()))
             })
@@ -533,6 +587,8 @@ impl Menu {
                     |v| options.iter().find(|o| o.0 == v).map_or_else(|| v.to_owned().into(), |o| label(o.1)),
                 );
                 let menu = cx.entity().downgrade();
+                // ANR 1.0 has no upscaler to pick.
+                let no_apex = field.section == Some("Upscalers") && self.layout.is_beta();
                 widgets::plate(field.id, false, 36., cx, |button| {
                     button
                         .min_w(px(160.))
@@ -540,7 +596,7 @@ impl Menu {
                         .dropdown_caret(true)
                         .accessibility_label(name.clone())
                         .dropdown_menu(move |mut popup, _, _| {
-                            for &(option, text) in options {
+                            for &(option, text) in options.iter().filter(|o| !(no_apex && o.0 == APEX)) {
                                 let (menu, id) = (menu.clone(), id.clone());
                                 popup = popup.item(
                                     PopupMenuItem::new(label(text))
