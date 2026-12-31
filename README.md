@@ -16,177 +16,109 @@
 </p>
 
 <p align="center">
-  <a href="#start-a-game">Get started</a> ·
-  <a href="#use-the-overlay">Overlay</a> ·
-  <a href="#how-anr-updates-work">Updates</a> ·
-  <a href="#build-from-source">Build</a>
+  <a href="https://github.com/pendiego/anr-companion/releases/latest"><b>Download</b></a> ·
+  <a href="#get-started">Get started</a> ·
+  <a href="#overlay">Overlay</a> ·
+  <a href="#fix-a-problem">Fix a problem</a> ·
+  <a href="#contribute">Contribute</a>
 </p>
 
 ![Games library with the Play button, feature switches, and frame generation settings for the selected game](docs/games.webp)
 
 > [!IMPORTANT]
-> Use ANR Companion only with single-player or offline games. Select **Borderless Window** in the game's display settings so the overlay can appear.
+> Use ANR Companion only with single-player or offline games.
 >
 > This is an independent project. Apex Compute does not make or endorse it, and the app does not include ANR binaries.
 
 ## Features
 
-- **One library:** Steam games are listed for you. Add any other game by its folder.
-- **One-click ANR:** install, update, and remove ANR with its official scripts. The app finds the right folder and the right package for you.
-- **Per-game settings:** super resolution, ray reconstruction, frame generation, quality, recording, and OptiScaler.
-- **Compatibility check:** know whether a game runs on an API that ANR supports, and why ANR is not running when it is not.
-- **In-game overlay:** measured FPS, 1% low, ANR cost, and a frame-time graph that follows the game ten times a second.
-- **Made for your card:** the load, temperature, and power of an NVIDIA, AMD, or Intel card, only the options that work on it, and a warning when a driver setting gets in the way of ANR.
+- **One library:** Your Steam games are already there. Add any other game by its folder.
+- **One-click ANR:** Install, update, and remove ANR. The app finds the right folder and the right package.
+- **Settings for each game:** Super resolution, ray reconstruction, frame generation, quality, and OptiScaler.
+- **Compatibility check:** See whether ANR works in a game, and why it is not running when it is not.
+- **Overlay:** FPS, 1% low, ANR cost, and a live frame-time graph over the game.
+- **Made for your card:** Load, temperature, and power of NVIDIA, AMD, and Intel cards. Options that cannot work on your card are hidden.
 
-## Start a game
+## Get started
 
-The first time the app opens, a short animated tour shows what ANR does, how to install it, and how to use the overlay. Select **Skip** or press <kbd>Esc</kbd> to leave it. To see it again, use **Introduction** in **Settings**.
+ANR needs a game with DirectX 12 or Vulkan, and one of these cards or a newer one: GeForce GTX 16 or RTX 20, Radeon RX 5000, Intel Arc or Core Ultra.
 
-The app starts in English. Pick Portuguese, or the language of your system, on the first step of the tour or in **Settings**.
+1. Download `anr-companion.exe` from the [latest release](https://github.com/pendiego/anr-companion/releases/latest). Keep it in a folder you can write to, and run it.
+2. In **Games**, select a game. If it is missing, use **Add game** and pick its folder.
+3. Select **Install ANR** and choose a version.
+4. Turn on the features you want and select **Play**.
 
-1. Download `anr-companion.exe` from the [latest release](https://github.com/pendiego/anr-companion/releases/latest) and run it. To build it yourself, see [Build from source](#build-from-source).
-2. Open **Games** and select a Steam game. If it is missing, choose **Add game** and select its folder.
-3. If the game needs ANR, select **Install ANR** and pick a version.
-4. Choose the features you want for this game.
-5. Select **Play**. Steam games launch through Steam. For games you add manually, the app looks for an executable in the selected game directory.
+If the page does not know yet whether ANR works in a game, play it for a minute with the app open.
 
-To remove ANR from a game, use the uninstall control on that game's page.
+**ANR 2.0** is the latest official release. **ANR 1.0** is the last beta (FG V.B20): it only generates frames and gets no updates. These names come from this app, not from Apex. To switch, uninstall ANR from the game first.
 
-### Choose an ANR version
+## Overlay
 
-| | ANR 2.0 | ANR 1.0 |
-| --- | --- | --- |
-| Official release | Latest | FG V.B20 (beta) |
-| Frame generation | Yes | Yes |
-| Super resolution and ray reconstruction | Yes | No |
-| Installs as | With OptiScaler | With OptiScaler |
-| Automatic updates | Yes | No |
+Select **Borderless Window** in the game's display settings, or the overlay cannot appear.
 
-"ANR 1.0" and "ANR 2.0" are the names ANR Companion uses, not Apex release names. To switch versions, uninstall ANR from the game first.
-
-### Check that ANR works in a game
-
-ANR needs a game that runs on DirectX 12 or Vulkan. In other games it never loads. ANR Companion checks this for you:
-
-- **Unity games:** the app reads the supported graphics APIs from the game's files, before you install anything.
-- **Other games:** play for about a minute with ANR Companion open. The app sees which graphics API the game uses and remembers it. It skips games with an anti-cheat until ANR is in them.
-
-The result appears on the game's page. If the game only needs a different setting, the page tells you which one. The overlay shows **ANR needs DirectX 12** when you play with the wrong graphics API.
-
-### When ANR does not run
-
-There is no graphics card to pick. ANR goes in with OptiScaler on NVIDIA, AMD, and Intel, because most games only accept an NGX library signed by NVIDIA and ignore ANR on its own. If the game already has your OptiScaler, only ANR is added to it.
-
-While a game runs, ANR Companion looks at the libraries it loaded and tells you what is wrong:
-
-| What the page says | What to do |
+| Shortcut | Action |
 | --- | --- |
-| DLSS is off | Turn on DLSS in the game's graphics settings. If the game does not offer it, see [Fix a problem on your card](#fix-a-problem-on-your-card). |
-| The game does not accept ANR the way it is installed | Close the game. The app reinstalls ANR in another way and keeps your settings. |
-| There is an ANR in a folder the game does not use | Close the game. The app moves ANR to the folder the game runs from. |
-| The anti-cheat keeps it out | Uninstall ANR from this game. |
-
-These repairs happen on their own while **automatic updates** are on. In a game with an anti-cheat, the app never changes anything by itself: use **Fix** on the game's page.
-
-### Your graphics card
-
-ANR Companion finds the graphics card by itself; **Settings** shows its name and driver. While a game runs, the **Card** overlay and the game's page show the card's load, temperature, and power. Options that cannot work on your card are hidden.
-
-The game's page also warns you when a driver setting can make generated frames uneven:
-
-| Card | Setting to turn off | Where the app reads it |
-| --- | --- | --- |
-| NVIDIA | **Smooth Motion** | NVML and NVAPI, for the game that runs |
-| AMD | **AMD Fluid Motion Frames** and **Radeon Anti-Lag** | [ADLX](https://gpuopen.com/adlx/), global settings only |
-| Intel | **FPS Limiter**; use **FPS limit** in this app instead | [IGCL](https://github.com/intel/drivers.gpu.control-library), for the game that runs |
-
-Each vendor's driver installs its own library for this. The app only reads the settings and never changes them. A sensor that the driver does not offer, like the power of many laptops, is left out.
-
-ANR needs at least a GeForce GTX 16 or RTX 20, an Intel Arc, or a Core Ultra. On an older card the app says so, and you can still install it.
-
-### Fix a problem on your card
-
-Turn these on only when something is wrong. They are under **OptiScaler** on the game's page:
-
-| Option | Card | When to turn it on |
-| --- | --- | --- |
-| **Use the game's FSR** | All | The game does not offer DLSS. Then pick FSR in the game, and ANR takes its place. |
-| **Keep the game's DLSS files** | NVIDIA | The game crashes. NVIDIA's driver can swap the game's DLSS files for newer ones. |
-| **Repair generated frames** | AMD | Generated frames show glitches. It can cause stutter. |
-| **Fix the DirectX 12 error** | Intel | An Unreal Engine game says that DirectX 12 is not supported. |
-
-Two more settings make a difference on some cards:
-
-- **FPS limit:** on NVIDIA and Intel, a limit a little below the FPS you get makes the controls respond faster. The limit counts generated frames too, like the main FPS in the overlay.
-- **Super Resolution:** on a GeForce RTX 20, DLSS is much faster than ANR's upscaler. Turn it off to let DLSS upscale, and keep ANR for frame generation.
-
-## Use the overlay
-
-| Default shortcut | Action |
-| --- | --- |
-| <kbd>F11</kbd> | Show or hide the overlay while the game has focus. |
+| <kbd>F11</kbd> | Show or hide the overlay in the game. |
 | <kbd>Ctrl</kbd> + <kbd>F11</kbd> | Open the menu over the game or on the desktop. |
 
-Change the key combinations under **Shortcuts**. To hide the overlay for one title, turn off **Overlay in this game** on its **Games** page.
+Change the keys in **Shortcuts**, and the style, position, size, and metrics in **Overlay**.
 
 ![Overlay preview with sample FPS, frame generation multiplier, and ANR cost in the upper-right corner](docs/overlay.webp)
 
-In **Overlay**, select **Pill** for a compact readout or **Card** for more detail. Choose the position, size, opacity, accent color, and metrics. The preview uses sample data, so you can adjust it before you launch a game.
+The numbers come from ANR's logs. The FPS with frame generation is calculated: the real FPS times the multiplier. With frame generation alone, as in ANR 1.0, ANR reports the FPS only every 10 seconds.
 
-Live metrics come from ANR logs. The main number is the **FPS with FG**, which includes the generated frames. It is calculated: ANR does not log when generated frames appear on screen, so the app multiplies the real FPS by the frame generation multiplier. **Real FPS** is measured: it counts the frames the game draws, before frame generation, every half second. It is a smaller row on the card, and the main number while frame generation is off. The card can also show the 1% low, ANR cost in milliseconds, input and output resolutions, and a frame-time graph. These count real frames only. ANR reports the 1% low only while frame generation runs. Without it, the card shows the lowest FPS in the graph.
+## Fix a problem
 
-The graph gets a new point every tenth of a second and shows the last 20 seconds. The FPS stays up for half a second so that you can read it. Both need ANR's super resolution or ray reconstruction to be running. With only frame generation, as in ANR 1.0, ANR reports the FPS every 10 seconds. After you update ANR Companion, restart a game that was already open.
+The game's page tells you why ANR is not running, and which driver settings get in its way. If ANR is in the wrong folder or the game refuses it, the app repairs it after you close the game. In a game with an anti-cheat, it changes nothing until you select **Fix**.
 
-### Menu and capture
+The options in bold are under **OptiScaler** on the game's page. Turn them on only when you have the problem.
 
-The glass menu uses a neutral studio backdrop on the desktop. Over a game, it samples the game window only while the menu is open. This lets the menu appear in Sunshine, Parsec, and OBS. The performance overlay itself never captures the game.
+| Problem | What to do |
+| --- | --- |
+| DLSS is off | Turn on DLSS in the game's graphics settings. |
+| The game does not offer DLSS | Turn on **Use the game's FSR**, then pick FSR in the game. |
+| ANR needs DirectX 12 | Change the game to DirectX 12 or Vulkan. The page tells you how when it knows. |
+| The game crashes on NVIDIA | Turn on **Keep the game's DLSS files**. |
+| Generated frames show glitches on AMD | Turn on **Repair generated frames**. It can cause stutter. |
+| An Unreal Engine game refuses DirectX 12 on Intel | Turn on **Fix the DirectX 12 error**. |
+| The anti-cheat keeps ANR out | Uninstall ANR from this game. |
 
-### Windows tray
+Still stuck? [Tell us about it](https://github.com/pendiego/anr-companion/issues/new).
 
-Double-click the **Impulso** icon to reopen ANR Companion. Right-click it to choose **Open ANR Companion**, **Show overlay**, or **Quit**. Enable **Start with Windows** in **Settings** to start directly in the tray.
+## Updates and safety
 
-## How ANR updates work
+- **Official files only:** ANR comes from [its own releases](https://github.com/apex-compute/ANR/releases), is checked against `SHA256SUMS.txt`, and goes in with the official scripts.
+- **ANR updates:** They wait for the game to close and keep your settings. If one fails, the previous files come back.
+- **App updates:** The app updates itself from [this repository](https://github.com/pendiego/anr-companion/releases). The new version runs after a restart.
+- **Your driver:** The app only reads its settings and never changes them.
 
-ANR Companion downloads the official [ANR release](https://github.com/apex-compute/ANR/releases) on demand. It checks the download against `SHA256SUMS.txt` and uses the official scripts to install or remove ANR.
+You can turn off both kinds of automatic update in **Settings**.
 
-The app checks for new ANR releases at startup and every six hours. It waits for the game to close before updating ANR and keeps your settings. If the update fails, it restores the previous files.
+## Contribute
 
-To control when each game receives an update, disable automatic updates in **Settings**. Use **Update** on the game's page instead.
+No one person can test every card and every game, so your help matters, even without code. [One report](https://github.com/pendiego/anr-companion/issues/7) led to the fixes in both 0.1.1 and 0.1.3.
 
-### App updates
+- **Report a problem:** [Open an issue](https://github.com/pendiego/anr-companion/issues/new), or use **Report a bug** in **Settings**. Tell us the game, what happened, and your card and driver, which **Settings** shows. A screenshot helps.
+- **Share an idea:** Open an issue and tell us what is missing when you play.
+- **Improve the text:** Everything the app says is in [`locales/app.yml`](locales/app.yml), in English and Portuguese. A correction there is a good first pull request. To bring a new language, open an issue first.
+- **Write code:** Fork the repository, work in a branch, and open a pull request. For a large change, open an issue first. [`AGENTS.md`](AGENTS.md) has the commands, the rules, and the traps, for people too.
 
-ANR Companion also updates itself from [its own releases](https://github.com/pendiego/anr-companion/releases). It checks at startup and every six hours, verifies the download against `SHA256SUMS.txt`, and replaces its `.exe`. The new version runs from the next start, or right away with **Restart to update** in **Settings**. Keep the `.exe` in a folder your user can write to. Turn off **Update ANR Companion automatically** to decide when.
+If the app is useful to you, a star helps other players find it.
 
-## Build from source
+### Build and test
 
-The app uses Rust and GPUI. The commands below use Docker on Linux to build a standalone Windows x64 executable. The first run builds the development image from [`dev/Dockerfile`](dev/Dockerfile).
+You need Docker on Linux. The first run builds the image.
 
 ```sh
+# Run the tests and render the screens to target/screens/
+dev/run.sh cargo test --profile dev-fast
+
+# Build target/x86_64-pc-windows-msvc/dev-fast/anr-companion.exe
 dev/run.sh cargo xwin build --profile dev-fast --target x86_64-pc-windows-msvc
 ```
 
-Output: `target/x86_64-pc-windows-msvc/dev-fast/anr-companion.exe`. The executable includes the app icon. You do not need to copy the `assets` folder alongside it.
+In the pull request, say what you tested, and on which card if you ran it on Windows.
 
-The repository includes compiled shaders. When you change the GPUI version, regenerate them once with `dev/shaders.sh` on Linux or `dev/shaders.ps1` on Windows.
+## License
 
-### Release
-
-Write what changed for the user in `docs/releases/v<version>.md`, under **Added**, **Changed**, and **Fixed**, and the same in Portuguese in `v<version>.pt-BR.md`. Raise `version` in `Cargo.toml`, commit, push, and run `dev/release.sh`. It needs the [GitHub CLI](https://cli.github.com) and publishes `anr-companion.exe` with its checksum and the English notes. After it updates, the app shows the notes in the language of the user.
-
-### Tests and screenshots
-
-```sh
-# Run the logic tests and render the interface.
-dev/run.sh cargo test --profile dev-fast
-
-# Render only the English Games and Overlay screens at the default window size.
-SCREENS=en-1200-games,en-1200-overlay dev/run.sh cargo test --profile dev-fast --test screens -- --exact screens
-```
-
-The renderer writes PNG files to `target/screens/`. The default desktop window is 1200 × 800. The screenshot tests also cover the minimum size of 880 × 600.
-
-## Design and licensing
-
-**Impulso** is the original mark for ANR Companion. The white symbol appears in the title bar. The [tray icon](assets/impulso-tray.png) and [Windows icon](assets/impulso.ico) use a graphite (`#101820`) background for contrast. The [SVG master](assets/impulso.svg) is available for scaling.
-
-See the [project license](LICENSE). The bundled Inter typeface uses the [SIL Open Font License](assets/fonts/LICENSE.txt).
+[MIT](LICENSE). The bundled Inter typeface uses the [SIL Open Font License](assets/fonts/LICENSE.txt).
