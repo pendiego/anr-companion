@@ -26,10 +26,12 @@ pub enum SelfUpdate {
     Installed(String),
 }
 
-pub(crate) fn notes() -> Result<String, Error> {
-    let url = format!("https://api.github.com/repos/pendiego/anr-companion/releases/tags/v{VERSION}");
-    let release = crate::install::release_json(&url)?;
-    Ok(release["body"].as_str().unwrap_or_default().trim().to_owned())
+/// What changed in this version. The release on GitHub has the same in English.
+pub fn notes(locale: &str) -> &'static str {
+    match locale {
+        "pt-BR" => include_str!(concat!("../docs/releases/v", env!("CARGO_PKG_VERSION"), ".pt-BR.md")),
+        _ => include_str!(concat!("../docs/releases/v", env!("CARGO_PKG_VERSION"), ".md")),
+    }
 }
 
 /// Whether the release `tag` (`v1.2.3`) is above version `than`. Anything else is not.

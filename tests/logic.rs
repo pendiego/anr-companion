@@ -1186,6 +1186,22 @@ fn glass_ignores_a_paused_game() {
 }
 
 #[test]
+fn release_notes_say_the_same_in_both_languages() {
+    use anr_companion::selfupdate::notes;
+    assert_ne!(notes("en"), notes("pt-BR"));
+    let shape = |path: &std::path::Path| {
+        let text = fs::read_to_string(path).unwrap();
+        text.lines().filter_map(|l| ["### ", "- **"].into_iter().find(|mark| l.starts_with(mark))).collect::<Vec<_>>()
+    };
+    for entry in fs::read_dir(manifest().join("docs/releases")).unwrap() {
+        let path = entry.unwrap().path();
+        if let Some(english) = path.to_str().unwrap().strip_suffix(".pt-BR.md") {
+            assert_eq!(shape(&path), shape(format!("{english}.md").as_ref()), "{english}");
+        }
+    }
+}
+
+#[test]
 fn app_updates_only_go_forward() {
     use anr_companion::selfupdate::{newer, swap};
     assert!(newer("v0.2.0", "0.1.0"));

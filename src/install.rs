@@ -119,7 +119,8 @@ impl Release {
 
     /// Reads one release from a GitHub API address.
     pub fn from_api(url: &str) -> Result<Release, Error> {
-        let json = release_json(url)?;
+        let text = get(url)?.into_body().read_to_string()?;
+        let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| Error::Other(e.to_string()))?;
         let assets = json["assets"]
             .as_array()
             .into_iter()
@@ -189,11 +190,6 @@ impl Release {
         let expected = self.download(name, url, dest, |_| {})?;
         verify(dest, &expected)
     }
-}
-
-pub(crate) fn release_json(url: &str) -> Result<serde_json::Value, Error> {
-    let text = get(url)?.into_body().read_to_string()?;
-    serde_json::from_str(&text).map_err(|e| Error::Other(e.to_string()))
 }
 
 fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>, Error> {

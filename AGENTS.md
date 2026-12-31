@@ -66,6 +66,7 @@ dev/run.sh cargo xwin build --profile dev-fast --target x86_64-pc-windows-msvc
 
 - Work in a branch, open a pull request and squash it into `main`. Titles follow Conventional Commits: `fix: show the text on every GPU`.
 - Commit, push or publish only when the user asks.
+- `docs/releases/v<version>.md` has the notes of each release, under `### Added`, `### Changed` and `### Fixed`. Each item is a bold name and a sentence or two for a player: `- **Overlay:** Shows the FPS over the game.` The same in Portuguese goes in `v<version>.pt-BR.md`, under `### Novo`, `### Mudou` and `### Corrigido`. Add yours to the next version's files in the same pull request. The app carries both and shows them after an update, so it does not build without them. On GitHub, `dev/notes.sh` adds the downloads to the English ones.
 - A release reaches everyone who has the app. Raise `version` in `Cargo.toml`, merge, then run `dev/release.sh` from an updated and clean `main`: it builds the files in the folder and tags the last commit. Installed apps only take a higher version.
 
 ## Other folders

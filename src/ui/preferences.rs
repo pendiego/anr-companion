@@ -4,8 +4,8 @@ use gpui::{AnyElement, Context, InteractiveElement as _, IntoElement, ParentElem
 use gpui_kit_assets::IconName;
 use rust_i18n::t;
 
-use gpui::{AppContext as _, Window};
-use gpui_component::WindowExt as _;
+use gpui::Window;
+use gpui_component::{WindowExt as _, text::TextView};
 use super::{Menu, material::Toggle, widgets};
 use crate::{
     config::Language,
@@ -14,32 +14,13 @@ use crate::{
 };
 
 impl Menu {
-    fn whats_new(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let state = self.state.clone();
-        if state.read(cx).release_notes.is_none() {
-            let task = cx.background_spawn(async { selfupdate::notes() });
-            let target = state.clone();
-            cx.spawn(async move |_, cx| {
-                let notes = task.await.unwrap_or_else(|err| {
-                    log::warn!("release notes: {err}");
-                    String::new()
-                });
-                target.update(cx, |s, cx| {
-                    s.release_notes = Some(notes.into());
-                    cx.notify();
-                });
-            }).detach();
-        }
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let notes = match &state.read(cx).release_notes {
-                None => t!("selfupdate.loading").into_owned().into(),
-                Some(text) if text.is_empty() => t!("selfupdate.no_notes").into_owned().into(),
-                Some(text) => text.clone(),
-            };
-            dialog.centered().w(px(520.)).bg(crate::theme::INK)
+    fn whats_new(window: &mut Window, cx: &mut Context<Self>) {
+        window.open_dialog(cx, |dialog, _, cx| {
+            let notes = selfupdate::notes(&rust_i18n::locale());
+            dialog.centered().w(px(720.)).bg(crate::theme::INK)
                 .title(format!("{} · ANR Companion v{}", t!("selfupdate.news"), selfupdate::VERSION))
-                .child(div().id("notes").max_h(px(260.)).mb(px(16.)).overflow_y_scroll().child(notes))
-                .child(widgets::plate("release-link", false, 36., cx, |button| {
+                .child(TextView::markdown("notes", notes))
+                .footer(widgets::plate("release-link", false, 36., cx, |button| {
                     button.label(t!("selfupdate.notes").into_owned()).on_click(|_, _, cx| {
                         cx.open_url(&format!("https://github.com/pendiego/anr-companion/releases/tag/v{}", selfupdate::VERSION));
                     })
@@ -55,7 +36,7 @@ impl Menu {
                 s.config.seen_version = selfupdate::VERSION.into();
                 s.save_config();
             });
-            self.whats_new(window, cx);
+            Self::whats_new(window, cx);
             return;
         }
         let (tag, ready) = match &s.app_update {
@@ -210,7 +191,7 @@ impl Menu {
                 div().flex().items_center().gap(px(12.)).when(!self.over_game, |d| {
                     d.child(widgets::plate("news", false, 36., cx, |button| {
                         button.label(t!("selfupdate.news").into_owned())
-                            .on_click(cx.listener(|menu, _, window, cx| menu.whats_new(window, cx)))
+                            .on_click(cx.listener(|_, _, window, cx| Self::whats_new(window, cx)))
                     }))
                 }).child(app_update))))
             .when(!self.over_game, |card| {

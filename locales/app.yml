@@ -731,12 +731,6 @@ selfupdate.later:
 selfupdate.notes:
   en: "View release on GitHub"
   pt-BR: "Ver versão no GitHub"
-selfupdate.loading:
-  en: "Loading release notes…"
-  pt-BR: "Carregando novidades…"
-selfupdate.no_notes:
-  en: "Release notes unavailable. Check this version on GitHub."
-  pt-BR: "Novidades indisponíveis. Consulte esta versão no GitHub."
 preferences.bug:
   en: "Report a bug"
   pt-BR: "Reportar um bug"

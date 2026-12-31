@@ -60,7 +60,6 @@ pub struct AppState {
     pub hotkey_failed: HashSet<Action>,
     pub latest: Latest,
     pub app_update: SelfUpdate,
-    pub release_notes: Option<gpui::SharedString>,
     /// The user asked to start the new app.
     pub restart: bool,
     pub updating: Option<Updating>,
@@ -109,7 +108,6 @@ impl AppState {
             hotkey_failed: HashSet::new(),
             latest: Latest::Unknown,
             app_update: SelfUpdate::default(),
-            release_notes: None,
             restart: false,
             updating: None,
             update_failed: HashSet::new(),

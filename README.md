@@ -171,7 +171,7 @@ The repository includes compiled shaders. When you change the GPUI version, rege
 
 ### Release
 
-Raise `version` in `Cargo.toml`, commit, push, and run `dev/release.sh`. It needs the [GitHub CLI](https://cli.github.com) and publishes `anr-companion.exe` with its checksum.
+Write what changed for the user in `docs/releases/v<version>.md`, under **Added**, **Changed**, and **Fixed**, and the same in Portuguese in `v<version>.pt-BR.md`. Raise `version` in `Cargo.toml`, commit, push, and run `dev/release.sh`. It needs the [GitHub CLI](https://cli.github.com) and publishes `anr-companion.exe` with its checksum and the English notes. After it updates, the app shows the notes in the language of the user.
 
 ### Tests and screenshots
 
