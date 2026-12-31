@@ -120,8 +120,8 @@ kind.none:
   en: "No ANR"
   pt-BR: "Sem ANR"
 kind.standalone:
-  en: "ANR for NVIDIA"
-  pt-BR: "ANR para NVIDIA"
+  en: "ANR without OptiScaler"
+  pt-BR: "ANR sem OptiScaler"
 kind.optiscaler:
   en: "ANR with OptiScaler"
   pt-BR: "ANR com OptiScaler"
@@ -347,6 +347,39 @@ warning.inactive:
 warning.not_loaded:
   en: "the game did not load it, or DLSS is off"
   pt-BR: "o jogo não carregou o ANR, ou o DLSS está desligado"
+warning.refused:
+  en: "this game does not accept it the way it is installed. Close the game to fix it"
+  pt-BR: "este jogo não aceita o ANR do jeito que está instalado. Feche o jogo para corrigir"
+warning.no_way:
+  en: "this game did not load it in any of the ways there are"
+  pt-BR: "este jogo não carregou o ANR de nenhum dos jeitos possíveis"
+warning.dlss_off:
+  en: "it is loaded, but DLSS is off. Turn on DLSS in the game's graphics settings"
+  pt-BR: "ele foi carregado, mas o DLSS está desligado. Ligue o DLSS nas opções gráficas do jogo"
+warning.anti_cheat:
+  en: "this game's anti-cheat keeps it out"
+  pt-BR: "o anti-cheat deste jogo impede"
+repair.refused:
+  en: "This game does not accept ANR the way it is installed."
+  pt-BR: "Este jogo não aceita o ANR do jeito que está instalado."
+repair.folder:
+  en: "There is an ANR in a folder this game does not use."
+  pt-BR: "Há um ANR em uma pasta que este jogo não usa."
+repair.after:
+  en: "It will be fixed when the game closes."
+  pt-BR: "Será corrigido quando o jogo fechar."
+repair.close:
+  en: "Close the game to fix it."
+  pt-BR: "Feche o jogo para corrigir."
+repair.go:
+  en: "Fix"
+  pt-BR: "Corrigir"
+repair.running:
+  en: "Fixing ANR… %{percent}%"
+  pt-BR: "Corrigindo o ANR… %{percent}%"
+game.anti_cheat:
+  en: "This game has an anti-cheat. It can keep ANR from loading, and using ANR online can get you banned."
+  pt-BR: "Este jogo tem anti-cheat. Ele pode impedir o ANR de carregar, e usar o ANR online pode causar banimento."
 overlay.title:
   en: "Overlay"
   pt-BR: "Overlay"
@@ -536,25 +569,10 @@ install.v1_help:
 install.title:
   en: "Install ANR into %{game}"
   pt-BR: "Instalar ANR em %{game}"
-install.gpu:
-  en: "What is your graphics card?"
-  pt-BR: "Qual é a sua placa de vídeo?"
-install.nvidia:
-  en: "NVIDIA RTX or GTX 16"
-  pt-BR: "NVIDIA RTX ou GTX 16"
-install.nvidia_help:
-  en: "Just ANR, nothing else."
-  pt-BR: "Só o ANR, sem nada a mais."
-install.amd:
-  en: "AMD or Intel"
-  pt-BR: "AMD ou Intel"
-install.amd_help:
-  en: "ANR together with OptiScaler."
-  pt-BR: "ANR junto com o OptiScaler."
+install.how:
+  en: "Works with NVIDIA, AMD and Intel. ANR comes with OptiScaler, which gets it into the game."
+  pt-BR: "Funciona com NVIDIA, AMD e Intel. O ANR vem com o OptiScaler, que o coloca dentro do jogo."
 install.addon:
-  en: "Add to your OptiScaler"
-  pt-BR: "Somar ao seu OptiScaler"
-install.addon_help:
   en: "This game already has OptiScaler; only ANR is added."
   pt-BR: "Este jogo já tem OptiScaler; só o ANR é adicionado."
 install.folder:
@@ -587,6 +605,9 @@ install.done:
 install.bad_hash:
   en: "The download does not match the original. Try again."
   pt-BR: "O download não confere com o original. Tente de novo."
+install.busy:
+  en: "Close the game and its launcher first."
+  pt-BR: "Feche o jogo e o launcher dele primeiro."
 uninstall.title:
   en: "Uninstall ANR from %{game}"
   pt-BR: "Desinstalar ANR de %{game}"

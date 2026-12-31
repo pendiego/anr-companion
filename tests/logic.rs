@@ -9,11 +9,11 @@ use std::{
 use anr_companion::{
     compat::{self, Build, Compat},
     config::{Config, Saved},
-    game::{Game, InstallKind, fields},
+    game::{self, Game, InstallKind, Layout, fields},
     glass::{Backdrop, Lens, Look, Pane},
     hotkeys::{self, Action, Shortcuts},
     ini::IniFile,
-    install,
+    install::{self, Package, Plan},
     state::AppState,
     telemetry::{Metrics, Monitor},
     ui::material,
@@ -382,6 +382,265 @@ fn game_prefers_the_shipping_exe() {
     assert_eq!(anr_companion::game::launch_exe(&t.0), None);
 }
 
+const STANDALONE: &str = "anr/anr_standalone_install.json";
+
+/// A state with one Steam game in `t`, and what has to change in it.
+fn one_game(t: &Temp) -> AppState {
+    let mut state = AppState::new(t.0.join("config.toml"));
+    let game = Game::inspect(Some("g".into()), "g".into(), t.0.join("game"), None, false).unwrap();
+    state.set_games(vec![game]);
+    state
+}
+
+fn paths(dir: &std::path::Path, names: &[&str]) -> Vec<String> {
+    names.iter().map(|n| dir.join(n).display().to_string()).collect()
+}
+
+/// Space Marine 2: a big installer sits below the game's folder, and ANR once went there.
+#[test]
+fn repair_moves_anr_out_of_the_wrong_folder() {
+    let t = Temp::new("space-marine");
+    let bin = t.0.join("game/client_pc/root/bin/pc");
+    exe(&t, "game/client_pc/root/bin/pc/Game 2 - Retail.exe", 10);
+    exe(&t, "game/client_pc/root/bin/pc/crash_reporter.exe", 20);
+    exe(&t, "game/client_pc/root/bin/pc/EpicOnlineServices/EpicOnlineServicesInstaller.exe", 2000);
+    let state = one_game(&t);
+    assert_eq!((&state.games[0].exe_dir, state.repair("g")), (&bin, None));
+
+    t.fixture("game/client_pc/root/bin/pc/EpicOnlineServices/anr/anr.ini", "anr.ini");
+    t.file(&format!("game/client_pc/root/bin/pc/EpicOnlineServices/{STANDALONE}"), b"{}");
+    let state = one_game(&t);
+    assert_eq!((&state.games[0].exe_dir, state.games[0].kind), (&bin, InstallKind::None));
+    let plan = Plan {
+        install: Some((Package::OptiScalerFull, Some("dxgi.dll"))),
+        remove: vec![bin.join("EpicOnlineServices")],
+    };
+    assert_eq!(state.repair("g"), Some(plan));
+    assert!(state.repairs_itself("g"));
+
+    // A second ANR in the right place only leaves the stray one to take out.
+    t.file("game/client_pc/root/bin/pc/OptiScaler/anr_optiscaler_install.json", b"{}");
+    assert_eq!(one_game(&t).repair("g").unwrap().install, None);
+
+    // With an anti-cheat the user decides.
+    exe(&t, "game/start_protected_game.exe", 9000);
+    let state = one_game(&t);
+    assert_eq!(state.games[0].exe_dir, bin);
+    assert!(state.games[0].anti_cheat && !state.repairs_itself("g"));
+}
+
+/// The Witcher 3: a DirectX 11 build beside the one with DLSS, and ANR alone, which the game turns away.
+#[test]
+fn repair_replaces_anr_the_game_does_not_accept() {
+    let t = Temp::new("witcher");
+    let bin = t.0.join("game/bin/x64_dx12");
+    exe(&t, "game/bin/x64/witcher3.exe", 200);
+    exe(&t, "game/bin/x64_dx12/witcher3.exe", 100);
+    t.file("game/bin/x64_dx12/nvngx_dlss.dll", b"");
+    t.fixture("game/bin/x64_dx12/anr/anr.ini", "anr.ini");
+    t.file(&format!("game/bin/x64_dx12/{STANDALONE}"), b"{}");
+    let mut state = one_game(&t);
+    assert_eq!((&state.games[0].exe_dir, state.games[0].kind), (&bin, InstallKind::Standalone));
+    assert_eq!(state.repair("g"), None, "nobody knows yet what it draws with");
+
+    // The DLSS of the game is up, but NGX is the driver's.
+    let exe = bin.join("witcher3.exe");
+    let mut modules = paths(&bin, &["witcher3.exe", "nvngx_dlss.dll"]);
+    modules.extend([r"C:\Windows\System32\d3d12.dll".into(), r"C:\Windows\DriverStore\_nvngx.dll".into()]);
+    state.set_processes([(7, exe.as_path())].into_iter());
+    assert!(state.inspect(7, &exe, &modules, false, true));
+    assert_eq!(state.silence(), "warning.not_loaded", "too early to tell");
+    state.inspect(7, &exe, &modules, true, true);
+    assert_eq!(state.silence(), "warning.refused");
+    let plan = |name| Some(Plan { install: Some((Package::OptiScalerFull, Some(name))), remove: vec![bin.clone()] });
+    assert_eq!(state.repair("g"), plan("dxgi.dll"));
+    // Another program's library keeps its name.
+    t.file("game/bin/x64_dx12/dxgi.dll", b"reshade");
+    assert_eq!(state.repair("g"), plan("winmm.dll"));
+
+    // A game that does take it in keeps it, also once an update deleted the logs.
+    let mut lucky = one_game(&t);
+    lucky.set_processes([(7, exe.as_path())].into_iter());
+    modules.extend(paths(&bin, &["_nvngx.dll"]));
+    lucky.inspect(7, &exe, &modules, true, true);
+    assert_eq!((lucky.silence(), lucky.repair("g")), ("warning.dlss_off", None));
+    let log = t.file("game/bin/x64_dx12/anr/anr-1.log", b"");
+    assert_eq!(state.repair("g"), None);
+    fs::remove_file(log).unwrap();
+    assert!(state.repair("g").is_some());
+
+    // DirectX 11 only: OptiScaler would not help, and would change how the game looks.
+    state.config.games.get_mut("g").unwrap().modern_api = Some(false);
+    assert_eq!(state.repair("g"), None);
+}
+
+#[test]
+fn repair_tries_every_name_of_optiscaler() {
+    let t = Temp::new("proxies");
+    let dir = t.0.join("game");
+    exe(&t, "game/game.exe", 10);
+    let exe = dir.join("game.exe");
+    let mut state = one_game(&t);
+    let mut tried = Vec::new();
+    loop {
+        let name = state.package(&state.games[0], false).and_then(|(_, name)| name);
+        let Some(name) = name else { break };
+        tried.push(name);
+        // As the official script leaves it.
+        t.file("game/OptiScaler/anr_optiscaler_install.json", format!(r#"{{"proxy": "{name}"}}"#).as_bytes());
+        t.file("game/OptiScaler.ini", b"");
+        state.refresh_game("g");
+        state.set_processes([(7, exe.as_path())].into_iter());
+        let modules = [r"C:\Windows\System32\d3d12.dll".to_owned(), format!(r"C:\Windows\System32\{name}")];
+        assert!(!state.inspect(7, &exe, &modules[1..], true, true), "not drawing yet");
+        assert_eq!(state.repair("g"), None);
+        state.inspect(7, &exe, &modules, true, true);
+        // The next name, if there is one, in place of this install.
+        let next = state.repair("g");
+        assert_eq!(state.silence(), if next.is_some() { "warning.refused" } else { "warning.no_way" });
+        assert_eq!(next.map(|p| p.remove), (tried.len() < 3).then(|| vec![dir.clone()]));
+        state.set_processes([].into_iter());
+    }
+    assert_eq!(tried, ["dxgi.dll", "winmm.dll", "version.dll"]);
+
+    // Seen loaded after all, by a path in other letters.
+    state.set_processes([(8, exe.as_path())].into_iter());
+    let loaded = [paths(&dir, &["VERSION.dll"]), vec!["d3d12.dll".into()]].concat();
+    state.inspect(8, &exe, &loaded, false, true);
+    assert_eq!((state.silence(), state.repair("g")), ("warning.dlss_off", None));
+
+    // Somebody else's OptiScaler only gets ANR added.
+    fs::remove_dir_all(dir.join("OptiScaler")).unwrap();
+    state.refresh_game("g");
+    assert_eq!(state.package(&state.games[0], false), Some((Package::OptiScalerAddon, None)));
+    assert_eq!(state.package(&state.games[0], true), Some((Package::BetaAddon, None)));
+}
+
+#[test]
+fn running_games_teach_where_they_are() {
+    let t = Temp::new("learn");
+    exe(&t, "game/tools/editor.exe", 900);
+    exe(&t, "game/bin/game.exe", 10);
+    exe(&t, "game/launcher.exe", 10);
+    let (tools, bin) = (t.0.join("game/tools"), t.0.join("game/bin"));
+    let game = bin.join("game.exe");
+    let dlss = paths(&bin, &["sl.interposer.dll"]);
+    let mut state = one_game(&t);
+    assert_eq!(state.games[0].exe_dir, tools);
+
+    // Another program of the game, or its launcher, teaches nothing.
+    assert!(!state.inspect(1, &game, &["d3d12.dll".into()], true, true));
+    assert!(!state.inspect(2, &t.0.join("game/launcher.exe"), &dlss, true, true));
+    assert!(!state.inspect(3, &t.0.join("elsewhere.exe"), &dlss, true, true));
+    assert_eq!(state.games[0].exe_dir, tools);
+    assert!(state.inspect(1, &game, &dlss, false, false));
+    assert_eq!(state.games[0].exe_dir, bin);
+    assert_eq!(one_game(&t).games[0].exe_dir, bin, "remembered");
+
+    // An anti-cheat hides the libraries: only a game that stays in front counts, and only once ANR is in it.
+    fs::remove_file(t.0.join("config.toml")).unwrap();
+    t.file("game/EasyAntiCheat/x", b"");
+    assert!(!one_game(&t).inspect(1, &game, &[], true, true), "left alone");
+    t.fixture("game/tools/anr/anr.ini", "anr.ini");
+    t.file(&format!("game/tools/{STANDALONE}"), b"{}");
+    let mut state = one_game(&t);
+    assert!(!state.inspect(1, &game, &[], false, true) && !state.inspect(1, &game, &[], true, false));
+    assert!(state.inspect(1, &game, &[], true, true));
+    assert_eq!((&state.games[0].exe_dir, state.repair("g").unwrap().remove), (&bin, vec![tools]));
+    // Once ANR sits in the right place, the anti-cheat is what keeps it out.
+    t.file("game/bin/OptiScaler/anr_optiscaler_install.json", b"{}");
+    state.refresh_game("g");
+    state.set_processes([(1, game.as_path())].into_iter());
+    state.inspect(1, &game, &[], true, true);
+    assert_eq!(state.silence(), "warning.anti_cheat");
+    assert!(state.config.games["g"].refused.is_empty());
+}
+
+#[test]
+fn settings_survive_a_change_of_package() {
+    let t = Temp::new("carry");
+    let sr = t.fixture("old/anr/anr.ini", "anr.ini");
+    let old = Layout::of(&t.0.join("old"), InstallKind::Standalone);
+    IniFile::update(&sr, &[(None, "sr", "0"), (None, "fg", "0"), (None, "max_generated", "2")]).unwrap();
+    let base = "new/OptiScaler/custom/Apex Neural Rendering";
+    t.fixture(&format!("{base}/dlss/anr_sr.ini"), "anr_sr.ini");
+    t.fixture(&format!("{base}/dlssg/nr_fg.ini"), "nr_fg.ini");
+    t.fixture("new/OptiScaler.ini", "OptiScaler.ini");
+    let (kind, new) = (InstallKind::OptiScaler, Layout::of(&t.0.join("new"), InstallKind::OptiScaler));
+    let read = |id| fields(kind).find(|f| f.id == id).unwrap().read(&new).unwrap();
+    let upscaler = read("dx12");
+    let settings = game::settings(InstallKind::Standalone, &old);
+    game::restore(kind, &new, &settings);
+    assert_eq!(["sr", "rr", "fg", "max_generated", "dx12"].map(read), ["0", "1", "None", "2", &upscaler]);
+    // Back on, too.
+    IniFile::update(&sr, &[(None, "fg", "1")]).unwrap();
+    game::restore(kind, &new, &game::settings(InstallKind::Standalone, &old));
+    assert_eq!(read("fg"), "Apex Neural Rendering");
+}
+
+/// Downloads the real packages and runs the official scripts, on the two broken installs people had:
+/// `cargo test --test logic -- --ignored real_packages`, with PowerShell as `powershell`.
+#[test]
+#[ignore = "downloads ANR and needs PowerShell"]
+fn real_packages_repair_real_installs() {
+    let t = Temp::new("real");
+    exe(&t, "game/bin/game.exe", 10);
+    exe(&t, "game/bin/Services/tool.exe", 10);
+    t.file("game/bin/nvngx_dlss.dll", b"");
+    let (root, bin) = (t.0.join("game"), t.0.join("game/bin"));
+    let progress = std::sync::atomic::AtomicU32::new(0);
+    let carry_out = |plan: &Plan, dir: &PathBuf| plan.carry_out(dir, &root, &progress).unwrap();
+    let standalone = Plan { install: Some((Package::Standalone, None)), remove: vec![] };
+
+    // In the wrong folder, with a setting of the user's.
+    carry_out(&standalone, &bin.join("Services"));
+    IniFile::update(&bin.join("Services/anr/anr.ini"), &[(None, "sr", "0"), (None, "fg", "0")]).unwrap();
+    let mut state = one_game(&t);
+    assert_eq!((state.games[0].kind, state.games[0].strays().count()), (InstallKind::None, 1));
+    let tag = carry_out(&state.repair("g").unwrap(), &bin).unwrap();
+    state.installed("g", tag);
+    assert_eq!((state.games[0].kind, state.repair("g")), (InstallKind::OptiScaler, None));
+    assert!(!bin.join("Services/anr").exists() && !bin.join("Services/_nvngx.dll").exists());
+    assert!(bin.join("dxgi.dll").is_file());
+    let read = |state: &AppState, id| {
+        let game = &state.games[0];
+        fields(game.kind).find(|f| f.id == id).unwrap().read(&game.layout()).unwrap()
+    };
+    assert_eq!(["sr", "fg", "vulkan"].map(|id| read(&state, id)), ["0", "None", "Apex Neural Rendering"]);
+
+    // The game never loads dxgi.dll: the next name, and the settings stay.
+    state.config.games.get_mut("g").unwrap().refused = vec!["dxgi.dll".into()];
+    let tag = carry_out(&state.repair("g").unwrap(), &bin).unwrap();
+    state.installed("g", tag);
+    assert!(!bin.join("dxgi.dll").exists() && bin.join("winmm.dll").is_file());
+    assert_eq!((read(&state, "sr"), state.repair("g")), ("0".into(), None));
+
+    // Everything out again.
+    carry_out(&Plan { install: None, remove: vec![bin.clone()] }, &bin);
+    state.uninstalled("g");
+    assert_eq!(state.games[0].kind, InstallKind::None);
+
+    // ANR on its own, in the right folder.
+    let tag = carry_out(&standalone, &bin).unwrap();
+    state.installed("g", tag);
+    state.config.games.get_mut("g").unwrap().modern_api = Some(true);
+    state.config.games.get_mut("g").unwrap().refused.clear();
+    carry_out(&state.repair("g").unwrap(), &bin);
+    state.refresh_game("g");
+    assert_eq!((state.games[0].kind, state.repair("g")), (InstallKind::OptiScaler, None));
+    assert!(!bin.join("_nvngx.dll").exists() && !bin.join("anr").exists() && bin.join("dxgi.dll").is_file());
+}
+
+/// The app reads the libraries of a real process, by full path.
+#[cfg(windows)]
+#[test]
+fn windows_lists_the_libraries_of_a_process() {
+    let modules = anr_companion::platform::modules(std::process::id());
+    let me = std::env::current_exe().unwrap();
+    assert!(modules.iter().any(|m| PathBuf::from(m) == me), "{modules:?}");
+    assert!(modules.iter().any(|m| m.to_ascii_lowercase().ends_with(r"\system32\kernel32.dll")), "{modules:?}");
+}
+
 #[test]
 fn game_fields_write_the_right_files() {
     let t = Temp::new("fields");
@@ -613,7 +872,7 @@ fn official_scripts_install_and_uninstall() {
             t.fixture("Fake Game/OptiScaler.ini", "OptiScaler.ini");
         }
 
-        install::run_script(&package, "install.ps1", &dir).unwrap();
+        install::run_script(&package, "install.ps1", &dir, None).unwrap();
         let game = Game::inspect(None, name.into(), dir.clone(), None, true).unwrap();
         assert_eq!(game.kind, kind, "{name}");
         let layout = game.layout();
@@ -648,7 +907,7 @@ fn official_scripts_install_and_uninstall() {
             assert_eq!(read(ini), before, "{name}");
         }
 
-        install::run_script(&package, "uninstall.ps1", &dir).unwrap();
+        install::run_script(&package, "uninstall.ps1", &dir, None).unwrap();
         assert_eq!(read(&dll), b"the original dll", "{name}");
         assert_eq!(Game::inspect(None, name.into(), dir, None, true).unwrap().kind, InstallKind::None);
         println!("{name}: installed, configured, updated and uninstalled; _nvngx.dll restored");

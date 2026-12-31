@@ -1,8 +1,6 @@
 //! Liquid glass, computed on the CPU: GPUI has neither custom shaders nor backdrop filters.
 //! Pure pixels here; `ui::material` turns them into elements. Every buffer is BGRA with straight alpha.
 
-use std::path::Path;
-
 /// The frosted copy is this wide: blurring it is cheap, and it only ever shows blurred.
 const SOFT_WIDTH: usize = 160;
 const INK: [f32; 3] = [16. / 255., 18. / 255., 24. / 255.];
@@ -51,16 +49,7 @@ impl Backdrop {
         Some(Backdrop { sharp: bgra, size: [width, height], soft, soft_size, cover })
     }
 
-    /// A picture cropped to the window: a game's artwork.
-    pub fn load(path: &Path) -> Option<Backdrop> {
-        let image = image::open(path).ok()?.into_rgba8();
-        let (width, height) = image.dimensions();
-        let mut pixels = image.into_raw();
-        pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
-        Backdrop::new(pixels, width as usize, height as usize, true)
-    }
-
-    /// Soft white lights in a dark room, for games without artwork.
+    /// Soft white lights in a dark room, behind the desktop window.
     pub fn studio() -> Backdrop {
         const SIZE: [usize; 2] = [320, 200];
         // (x, y, reach, brightness)

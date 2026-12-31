@@ -1,4 +1,4 @@
-//! Keeps ANR up to date in every game that has it. Files change only while the game is closed.
+//! Keeps ANR working and up to date in every game that has it. Files change only while the game is closed.
 
 use std::{
     collections::HashSet,
@@ -15,7 +15,7 @@ use rust_i18n::t;
 use crate::{
     game,
     install::{self, Error, Package, Release},
-    state::{self, AppState},
+    state::AppState,
 };
 
 /// The newest ANR release, as far as we know.
@@ -27,9 +27,10 @@ pub enum Latest {
     Offline,
 }
 
-/// The game being updated.
+/// The game being updated or repaired.
 pub struct Updating {
     pub game: String,
+    pub repair: bool,
     /// Download progress in permille; 1000 while the files are being replaced.
     pub progress: Arc<AtomicU32>,
 }
@@ -69,18 +70,37 @@ pub fn check(state: &Entity<AppState>, cx: &mut App) {
     .detach();
 }
 
-/// Starts the next pending update, if the user lets them happen on their own. Nothing downloads during a game.
+/// Starts the next pending repair or update, if the user lets them happen on their own. Nothing downloads during a
+/// game, nor before GitHub answered once.
 pub fn next(state: &Entity<AppState>, cx: &mut App) {
     let s = state.read(cx);
-    if !s.config.auto_update || s.current.is_some() || s.updating.is_some() {
+    if !s.config.auto_update || s.current.is_some() || s.updating.is_some() || !matches!(s.latest, Latest::Ready(_)) {
         return;
     }
-    let pending = s.games.iter().map(|g| &g.id).find(|id| {
-        s.outdated(id).is_some() && !s.running.contains(*id) && !s.update_failed.contains(*id)
-    });
-    if let Some(id) = pending.cloned() {
+    let closed = || s.games.iter().map(|g| &g.id).filter(|id| !s.running.contains(*id) && !s.update_failed.contains(*id));
+    if let Some(id) = closed().find(|id| s.repairs_itself(id) && s.repair(id).is_some()).cloned() {
+        repair(state, id, cx);
+    } else if let Some(id) = closed().find(|id| s.outdated(id).is_some()).cloned() {
         start(state, id, cx);
     }
+}
+
+/// Carries out what [`AppState::repair`] found.
+pub fn repair(state: &Entity<AppState>, id: String, cx: &mut App) {
+    let s = state.read(cx);
+    let (None, Some(plan), Some(game)) = (&s.updating, s.repair(&id), s.game(&id)) else { return };
+    let (exe_dir, root) = (game.exe_dir.clone(), game.root.clone());
+    let work = move |progress: &AtomicU32| plan.carry_out(&exe_dir, &root, progress);
+    run(state, id, true, cx, work, |state, id, installed| {
+        match installed {
+            Some(tag) => state.installed(id, tag),
+            None => state.refresh_game(id),
+        }
+        // It did not help: do not go round in circles.
+        if state.repair(id).is_some() {
+            state.update_failed.insert(id.to_owned());
+        }
+    });
 }
 
 /// Updates one game to the newest release.
@@ -89,7 +109,7 @@ pub fn start(state: &Entity<AppState>, id: String, cx: &mut App) {
     let (Latest::Ready(release), None, Some(game)) = (&s.latest, &s.updating, s.game(&id)) else { return };
     let Some(package) = Package::of(game.kind) else { return };
     let (release, kind) = (release.clone(), game.kind);
-    let (exe_dir, root) = (game.exe_dir.clone(), state::lower(&game.root));
+    let (exe_dir, root) = (game.exe_dir.clone(), game.root.clone());
     let version_of = |id: &str| s.config.games.get(id).and_then(|g| g.version.clone());
     let installed = version_of(&id);
     // Downloads still needed: the new one, and those of games on another version.
@@ -100,25 +120,39 @@ pub fn start(state: &Entity<AppState>, id: String, cx: &mut App) {
         .filter_map(|g| version_of(&g.id))
         .chain([release.tag.clone()])
         .collect();
-    let progress = Arc::new(AtomicU32::new(0));
-
-    state.update(cx, |state, cx| {
-        state.updating = Some(Updating { game: id.clone(), progress: progress.clone() });
-        state.update_failed.remove(&id);
-        cx.notify();
-    });
     let tag = release.tag.clone();
-    let task = cx.background_spawn(async move {
-        let _turn = install::turn();
+    let work = move |progress: &AtomicU32| {
         let folder = release.fetch(package, |p| progress.store((p * 999.) as u32, Ordering::Relaxed))?;
         // All this took a while: the game may have been opened or changed meanwhile.
-        if game::install_kind(&exe_dir) != kind || game::processes().iter().any(|(_, exe)| state::lower(exe).starts_with(&root)) {
+        if game::install_kind(&exe_dir) != kind || game::is_open(&root) {
             return Err(Error::Busy);
         }
         progress.store(1000, Ordering::Relaxed);
         install::update(&folder, kind, &exe_dir, installed.as_deref())?;
         install::prune(&keep);
         Ok(())
+    };
+    run(state, id, false, cx, work, |state, id, ()| state.updated(id, tag));
+}
+
+/// Runs `work` on one game off the UI thread, then `done` with what it returned.
+fn run<T: Send + 'static>(
+    state: &Entity<AppState>,
+    id: String,
+    repair: bool,
+    cx: &mut App,
+    work: impl FnOnce(&AtomicU32) -> Result<T, Error> + Send + 'static,
+    done: impl FnOnce(&mut AppState, &str, T) + 'static,
+) {
+    let progress = Arc::new(AtomicU32::new(0));
+    state.update(cx, |state, cx| {
+        state.updating = Some(Updating { game: id.clone(), repair, progress: progress.clone() });
+        state.update_failed.remove(&id);
+        cx.notify();
+    });
+    let task = cx.background_spawn(async move {
+        let _turn = install::turn();
+        work(&progress)
     });
 
     // Repaint the progress while the work runs.
@@ -143,11 +177,13 @@ pub fn start(state: &Entity<AppState>, id: String, cx: &mut App) {
         state.update(cx, |state, cx| {
             state.updating = None;
             match result {
-                Ok(()) => state.updated(&id, tag),
+                Ok(value) => done(state, &id, value),
                 Err(error) => {
                     // Tried again after the next check, or when the user asks.
                     state.update_failed.insert(id.clone());
                     log::warn!("updating {id}: {error}");
+                    // It may have stopped halfway.
+                    state.refresh_game(&id);
                     if !matches!(error, Error::Busy) {
                         let game = state.game(&id).map(|g| g.name.clone()).unwrap_or_default();
                         state.notices.push(t!("update.failed", game = game, error = error).into_owned());

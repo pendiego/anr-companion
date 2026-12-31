@@ -7,14 +7,17 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::Command,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 use rust_i18n::t;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    game::{InstallKind, Layout},
+    game::{self, InstallKind, Layout},
     ini::IniFile,
 };
 
@@ -74,7 +77,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Hash => f.write_str(&t!("install.bad_hash")),
-            Self::Busy => f.write_str("the game is in use"),
+            Self::Busy => f.write_str(&t!("install.busy")),
             Self::Script(text) | Self::Other(text) => f.write_str(text),
         }
     }
@@ -256,14 +259,17 @@ pub fn verify_and_extract(zip: &Path, expected: &str, dest: &Path) -> Result<(),
 }
 
 /// Runs `install.ps1` or `uninstall.ps1` of an extracted package, windowless.
-/// The scripts back up, keep the user's `.ini` and refuse a running game.
-pub fn run_script(package: &Path, script: &str, exe_dir: &Path) -> Result<(), Error> {
+/// The scripts back up, keep the user's `.ini` and refuse a running game. `proxy` is the name OptiScaler takes.
+pub fn run_script(package: &Path, script: &str, exe_dir: &Path, proxy: Option<&str>) -> Result<(), Error> {
     let mut command = Command::new("powershell");
     command
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(package.join(script))
         .arg("-Game")
         .arg(exe_dir);
+    if let Some(proxy) = proxy {
+        command.args(["-Proxy", proxy]);
+    }
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
     let output = command.output()?;
@@ -271,6 +277,62 @@ pub fn run_script(package: &Path, script: &str, exe_dir: &Path) -> Result<(), Er
         Ok(())
     } else {
         Err(Error::Script(String::from_utf8_lossy(&output.stderr).trim().to_owned()))
+    }
+}
+
+/// What to change in one game.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plan {
+    /// What goes into the game's folder, and the name OptiScaler takes there. `None` only removes.
+    pub install: Option<(Package, Option<&'static str>)>,
+    /// Folders to take ANR out of: of the first one, the settings go to the new install.
+    pub remove: Vec<PathBuf>,
+}
+
+impl Plan {
+    /// Returns the installed release. `progress` is in permille; 1000 once files change.
+    pub fn carry_out(&self, exe_dir: &Path, root: &Path, progress: &AtomicU32) -> Result<Option<String>, Error> {
+        let fetch = |package| {
+            let release = Release::of(package)?;
+            let folder = release.fetch(package, |p| progress.store((p * 999.) as u32, Ordering::Relaxed))?;
+            Ok::<_, Error>((release.tag, folder))
+        };
+        // Everything is here before anything changes.
+        let mut old = Vec::new();
+        for dir in &self.remove {
+            let kind = game::install_kind(dir);
+            if let Some(package) = Package::of(kind) {
+                old.push((dir, kind, fetch(package)?.1));
+            }
+        }
+        let new = self.install.map(|(package, proxy)| Ok::<_, Error>((package, proxy, fetch(package)?))).transpose()?;
+        if game::is_open(root) {
+            return Err(Error::Busy);
+        }
+        progress.store(1000, Ordering::Relaxed);
+
+        let settings = old.first().map(|(dir, kind, _)| game::settings(*kind, &Layout::of(dir, *kind)));
+        // Two OptiScalers do not fit in one folder. Anything else leaves only once its replacement is in.
+        let (before, after): (Vec<_>, Vec<_>) = old
+            .into_iter()
+            .partition(|(dir, kind, _)| new.is_none() || (dir.as_path() == exe_dir && kind.is_optiscaler()));
+        for (dir, _, folder) in &before {
+            run_script(folder, "uninstall.ps1", dir, None)?;
+        }
+        let Some((package, proxy, (tag, folder))) = new else { return Ok(None) };
+        run_script(&folder, "install.ps1", exe_dir, proxy)?;
+        for (dir, _, folder) in &after {
+            run_script(folder, "uninstall.ps1", dir, None)?;
+        }
+
+        let kind = game::install_kind(exe_dir);
+        let layout = Layout::of(exe_dir, kind);
+        if let Some(path) = layout.opti.as_deref().filter(|_| package == Package::OptiScalerFull) {
+            // The package only turns ANR on for DirectX 12.
+            IniFile::update(path, &[(Some("Upscalers"), "VulkanUpscaler", game::APEX.0)])?;
+        }
+        game::restore(kind, &layout, &settings.unwrap_or_default());
+        Ok(Some(tag))
     }
 }
 
@@ -284,7 +346,7 @@ pub fn update(package: &Path, kind: InstallKind, exe_dir: &Path, installed: Opti
         .flatten()
         .map(|e| e.path().join("game/OptiScaler.ini"))
         .find(|p| p.is_file());
-    replace(kind, exe_dir, stock.as_deref(), || run_script(package, "install.ps1", exe_dir))
+    replace(kind, exe_dir, stock.as_deref(), || run_script(package, "install.ps1", exe_dir, None))
 }
 
 /// Runs `install` over an existing install. If it fails, every file goes back to how it was.

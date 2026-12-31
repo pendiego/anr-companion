@@ -147,13 +147,30 @@ pub struct GameConfig {
     /// Whether it used DirectX 12 or Vulkan the last time it ran.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modern_api: Option<bool>,
+    /// Where the game really runs from, when it is not the folder its files suggest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exe_dir: Option<PathBuf>,
+    /// ANR's library was seen loaded in it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub loads: bool,
+    /// Names OptiScaler tried here that the game never loaded.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<String>,
     #[serde(skip_serializing_if = "Saved::is_empty")]
     pub saved: Saved,
 }
 
 impl Default for GameConfig {
     fn default() -> Self {
-        GameConfig { hud_enabled: true, version: None, modern_api: None, saved: Saved::new() }
+        GameConfig {
+            hud_enabled: true,
+            version: None,
+            modern_api: None,
+            exe_dir: None,
+            loads: false,
+            refused: Vec::new(),
+            saved: Saved::new(),
+        }
     }
 }
 

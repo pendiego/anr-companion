@@ -27,7 +27,8 @@ use super::{
     widgets,
 };
 use crate::{
-    install::{self, Error, Package, Release},
+    game::{self, InstallKind},
+    install::{self, Package, Plan},
     state::AppState,
     theme,
 };
@@ -44,9 +45,8 @@ pub struct Form {
     title: SharedString,
     game: String,
     uninstall: bool,
-    package: Package,
-    /// The only package offered: there is an OptiScaler here that is not ours.
-    addon: bool,
+    /// ANR 1.0 rather than the newest.
+    beta: bool,
     exe_dir: PathBuf,
     anti_cheat: bool,
     acknowledged: bool,
@@ -65,19 +65,14 @@ impl Form {
         cx: &mut Context<Self>,
     ) -> Option<Self> {
         let found = state.read(cx).game(&game)?;
-        let (kind, exe_dir, anti_cheat) = (found.kind, found.exe_dir.clone(), found.anti_cheat);
-        // An OptiScaler.ini without ANR's record is somebody else's setup: only add to it.
-        let addon = !uninstall && exe_dir.join("OptiScaler.ini").is_file();
-        let fresh = if addon { Package::OptiScalerAddon } else { Package::Standalone };
-        let package = Package::of(kind).unwrap_or(fresh);
+        let (exe_dir, anti_cheat) = (found.exe_dir.clone(), found.anti_cheat);
         Some(Form {
             state,
             scene,
             title,
             game,
             uninstall,
-            package,
-            addon,
+            beta: false,
             exe_dir,
             anti_cheat,
             acknowledged: false,
@@ -87,19 +82,27 @@ impl Form {
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let Some(game) = state.game(&self.game) else { return };
+        let mut remove: Vec<PathBuf> = game.strays().cloned().collect();
+        let install = if self.uninstall {
+            if game.kind != InstallKind::None {
+                remove.insert(0, self.exe_dir.clone());
+            }
+            None
+        } else {
+            // With every name taken, the script keeps a copy of the file it replaces.
+            let full = if self.beta { Package::BetaFull } else { Package::OptiScalerFull };
+            Some(state.package(game, self.beta).unwrap_or((full, None)))
+        };
+        let (plan, exe_dir, root) = (Plan { install, remove }, self.exe_dir.clone(), game.root.clone());
         self.status = Status::Working;
         self.progress.store(0, Ordering::Relaxed);
         cx.notify();
-        let (package, exe_dir, uninstall, progress) =
-            (self.package, self.exe_dir.clone(), self.uninstall, self.progress.clone());
+        let progress = self.progress.clone();
         let task = cx.background_spawn(async move {
             let _turn = install::turn();
-            let release = Release::of(package)?;
-            let folder = release.fetch(package, |p| progress.store((p * 999.) as u32, Ordering::Relaxed))?;
-            progress.store(1000, Ordering::Relaxed);
-            let script = if uninstall { "uninstall.ps1" } else { "install.ps1" };
-            install::run_script(&folder, script, &exe_dir)?;
-            Ok::<_, Error>(release.tag)
+            plan.carry_out(&exe_dir, &root, &progress)
         });
         // Repaint the progress while the work runs.
         cx.spawn(async move |form, cx| {
@@ -121,10 +124,9 @@ impl Form {
                 Ok(version) => {
                     let (id, uninstall) = (form.game.clone(), form.uninstall);
                     form.state.update(cx, |state, cx| {
-                        if uninstall {
-                            state.uninstalled(&id);
-                        } else {
-                            state.installed(&id, version);
+                        match version {
+                            Some(version) => state.installed(&id, version),
+                            None => state.uninstalled(&id),
                         }
                         cx.notify();
                     });
@@ -135,6 +137,12 @@ impl Form {
                 }
                 Err(error) => {
                     form.status = Status::Failed(error.to_string().into());
+                    // It may have stopped halfway.
+                    let id = form.game.clone();
+                    form.state.update(cx, |state, cx| {
+                        state.refresh_game(&id);
+                        cx.notify();
+                    });
                     cx.notify();
                 }
             });
@@ -142,44 +150,28 @@ impl Form {
         .detach();
     }
 
-    fn choice(
-        &self,
-        package: Package,
-        chosen: bool,
-        name: &str,
-        help: Option<&str>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        // The version and the graphics card can lead to the same package: the id tells the two cards apart.
-        widgets::ghost((if help.is_some() { "package" } else { "version" }, package as usize), chosen, cx)
+    fn version(&self, beta: bool, name: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let chosen = self.beta == beta;
+        widgets::ghost(("version", usize::from(beta)), chosen, cx)
             .flex_1()
             .min_w_0()
-            .h(px(if help.is_some() { 80. } else { 40. }))
-            .rounded(px(if help.is_some() { 18. } else { 20. }))
+            .h(px(40.))
+            .rounded(px(20.))
             .border_1()
             .border_color(if chosen { theme::TEXT } else { theme::PANEL_BORDER })
             .accessibility_label(t!(name).into_owned())
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap(px(4.))
+                    .gap(px(8.))
+                    .items_center()
                     .w_full()
                     .px(px(8.))
-                    .whitespace_normal()
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(8.))
-                            .items_center()
-                            .when(chosen, |d| d.child(IconName::Check))
-                            .child(t!(name).into_owned()),
-                    )
-                    .when_some(help, |d, help| d.child(widgets::caption(t!(help).into_owned()))),
+                    .when(chosen, |d| d.child(IconName::Check))
+                    .child(t!(name).into_owned()),
             )
             .on_click(cx.listener(move |form, _, _, cx| {
-                form.package = package;
+                form.beta = beta;
                 cx.notify();
             }))
     }
@@ -204,11 +196,7 @@ impl Render for Form {
         if self.uninstall {
             form = form.child(t!("uninstall.body").into_owned());
         } else {
-            // ANR 1.0 has no standalone package: every graphics card gets it through OptiScaler.
-            let beta = self.package.is_beta();
-            let current = if self.addon { Package::OptiScalerAddon } else { Package::Standalone };
-            let previous = if self.addon { Package::BetaAddon } else { Package::BetaFull };
-            let newest = if beta { current } else { self.package };
+            let help = if self.beta { "install.v1_help" } else { "install.v2_help" };
             form = form.child(
                 div()
                     .flex()
@@ -219,27 +207,13 @@ impl Render for Form {
                         div()
                             .flex()
                             .gap(px(8.))
-                            .child(self.choice(newest, !beta, "install.v2", None, cx))
-                            .child(self.choice(previous, beta, "install.v1", None, cx)),
+                            .child(self.version(false, "install.v2", cx))
+                            .child(self.version(true, "install.v1", cx)),
                     )
-                    .child(widgets::caption(t!(if beta { "install.v1_help" } else { "install.v2_help" }).into_owned())),
+                    .child(widgets::caption(t!(help).into_owned())),
             );
-            let package = self.package;
-            if self.addon {
-                let only = if beta { previous } else { current };
-                let card = self.choice(only, true, "install.addon", Some("install.addon_help"), cx);
-                form = form.child(div().flex().child(card));
-            } else if !beta {
-                let nvidia = package == Package::Standalone;
-                let amd = package == Package::OptiScalerFull;
-                form = form.child(widgets::heading(t!("install.gpu").into_owned())).child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .child(self.choice(Package::Standalone, nvidia, "install.nvidia", Some("install.nvidia_help"), cx))
-                        .child(self.choice(Package::OptiScalerFull, amd, "install.amd", Some("install.amd_help"), cx)),
-                );
-            }
+            let how = if game::other_optiscaler(&self.exe_dir) { "install.addon" } else { "install.how" };
+            form = form.child(widgets::caption(t!(how).into_owned()));
             form = form.child(
                 widgets::card().gap(px(4.)).child(widgets::caption(t!("install.folder").into_owned())).child(
                     div()
