@@ -1,6 +1,8 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
+    // The text is read while compiling, which cargo cannot see.
+    println!("cargo:rerun-if-changed=locales");
     println!("cargo:rerun-if-changed=assets/impulso.ico");
     println!("cargo:rerun-if-changed=assets/app.rc");
     if env::var("CARGO_CFG_TARGET_OS").unwrap() != "windows" {
