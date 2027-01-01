@@ -362,7 +362,7 @@ impl Menu {
                 what.into_any_element(),
             ));
 
-        let news = button("news", IconName::Sparkles, "preferences.read", cx, |menu, window, cx| {
+        let news = button("news", IconName::FileText, "preferences.read", cx, |menu, window, cx| {
             menu.whats_new(false, window, cx)
         });
         let bug = button("report-bug", IconName::Bug, "preferences.bug", cx, |_, _, cx| {
