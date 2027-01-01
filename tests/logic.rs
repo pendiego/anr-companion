@@ -1515,6 +1515,15 @@ fn games_of_other_launchers_come_with_their_prefix_and_how_to_start() {
 #[test]
 fn a_program_in_a_shared_folder_does_not_make_the_folder_a_game() {
     use anr_companion::platform;
+    // The system takes the translated folders from the environment: the test runs again, with a home of its own.
+    if let Some(home) = std::env::var_os("ANR_TEST_HOME").map(PathBuf::from) {
+        let games = platform::games_of(&home, &home.join(".config"), &home.join(".local/share"));
+        let mut found: Vec<_> = games.iter().map(|g| (g.name.as_str(), g.root.clone())).collect();
+        found.sort();
+        let kept = [("Inside", "Área de Trabalho/Inside"), ("Plain", "Games/Plain"), ("Spare", "Stuff/Spare")];
+        assert_eq!(found, kept.map(|(name, root)| (name, home.join(root))));
+        return;
+    }
     let t = Temp::new("shared-folders");
     let home = t.0.join("home");
     let lutris = |name: &str, path: &str| {
@@ -1524,6 +1533,12 @@ fn a_program_in_a_shared_folder_does_not_make_the_folder_a_game() {
     };
     lutris("in-games", "Games/a.exe");
     lutris("in-downloads", "Downloads/b.exe");
+    lutris("on-desktop", "Desktop/g.exe");
+    let translated = "XDG_DESKTOP_DIR=\"$HOME/Área de Trabalho\"\nXDG_DOWNLOAD_DIR=\"$HOME/Transferências\"\n";
+    t.file("home/.config/user-dirs.dirs", translated.as_bytes());
+    lutris("translated-desktop", "Área de Trabalho/h.exe");
+    lutris("translated-downloads", "Transferências/i.exe");
+    lutris("inside", "Área de Trabalho/Inside/j.exe");
     lutris("in-program-files", "pfx/drive_c/Program Files/c.exe");
     lutris("in-program-files-x86", "pfx/drive_c/Program Files (x86)/d.exe");
     lutris("unreal-in-games", "Games/Binaries/Win64/e.exe");
@@ -1536,10 +1551,13 @@ fn a_program_in_a_shared_folder_does_not_make_the_folder_a_game() {
     let text = format!("game:\n  exe: '{}'\n", home.join("games/f.exe").display());
     t.file("home/.config/lutris/games/linked-1700000000.yml", text.as_bytes());
 
-    let games = platform::games_of(&home, &home.join(".config"), &home.join(".local/share"));
-    let mut found: Vec<_> = games.iter().map(|g| (g.name.as_str(), g.root.clone())).collect();
-    found.sort();
-    assert_eq!(found, [("Plain", home.join("Games/Plain")), ("Spare", home.join("Stuff/Spare"))]);
+    let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+    again.args(["--exact", "a_program_in_a_shared_folder_does_not_make_the_folder_a_game"]);
+    again.env("HOME", &home).env("ANR_TEST_HOME", &home).env_remove("XDG_CONFIG_HOME");
+    let output = again.output().unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    // A name that matches no test would pass too.
+    assert!(output.status.success() && said.contains("1 passed"), "{said}");
 }
 
 #[cfg(target_os = "linux")]

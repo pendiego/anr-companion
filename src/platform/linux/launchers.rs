@@ -20,7 +20,7 @@ const HEROIC: &str = "com.heroicgameslauncher.hgl";
 const LUTRIS: &str = "net.lutris.Lutris";
 const BOTTLES: &str = "com.usebottles.bottles";
 /// Folders where many programs lie side by side: none is one game.
-const SHARED: [&str; 5] = ["drive_c", "games", "downloads", "program files", "program files (x86)"];
+const SHARED: [&str; 6] = ["drive_c", "games", "desktop", "downloads", "program files", "program files (x86)"];
 
 /// Where one launcher keeps its files. `app` is its Flatpak's name, when it is one.
 struct Place<'a> {
@@ -50,9 +50,12 @@ impl Place<'_> {
         };
         // Processes show resolved paths. A shared folder may be a link to one with another name.
         let (given, root) = (root, fs::canonicalize(root).ok()?);
+        // The desktop and the downloads by the names the system gives them, which may be translated.
+        let users = [dirs::desktop_dir(), dirs::download_dir()].into_iter().flatten();
+        let users = users.filter_map(|folder| fs::canonicalize(folder).ok()).any(|folder| folder == root);
         // A program straight in the home folder or a shared one would make all of it one game.
         let home = fs::canonicalize(self.home).ok()?;
-        if home.starts_with(&root) || shared(given) || shared(&root) {
+        if home.starts_with(&root) || shared(given) || shared(&root) || users {
             return None;
         }
         let mut game = Game::inspect(None, name.to_owned(), root, None, false)?;
