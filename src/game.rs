@@ -726,9 +726,10 @@ fn set_multiplier(layout: &Layout, value: &str) -> Result<(), (PathBuf, io::Erro
         None if value == "auto" => ("auto", "5"),
         None => (value, value),
     };
+    // OptiScaler's file goes last: if either write fails, the screen still shows what OptiScaler will force.
     let changes = [
-        (File::Opti, Some("DLSSG"), "OverrideInterpolationCount", forced),
         (File::Fg, None, "max_generated", limit),
+        (File::Opti, Some("DLSSG"), "OverrideInterpolationCount", forced),
     ];
     for (file, section, key, value) in changes {
         if let Some(path) = layout.path(file) {

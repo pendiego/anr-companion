@@ -818,6 +818,13 @@ fn a_chosen_multiplier_replaces_what_the_game_asks_for() {
     field.write(&layout, "auto").unwrap();
     assert_eq!((read(&layout), files()), ("auto".to_owned(), both("auto", "5")));
 
+    // OptiScaler.ini cannot be written: a folder stands where its new text would go first.
+    let blocked = opti.with_file_name("OptiScaler.ini.tmp");
+    fs::create_dir(&blocked).unwrap();
+    assert_eq!(field.write(&layout, "1").unwrap_err().0, opti);
+    assert_eq!((read(&layout), files()), ("limit1".to_owned(), both("auto", "1")));
+    fs::remove_dir(&blocked).unwrap();
+
     // The limit the app wrote before: the game still chooses, and it shows as that. No number is forced by itself.
     IniFile::update(&fg, &[(None, "max_generated", "1")]).unwrap();
     assert_eq!((read(&layout), files()), ("limit1".to_owned(), both("auto", "1")));
