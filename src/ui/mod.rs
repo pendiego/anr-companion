@@ -1,6 +1,7 @@
 //! The menu: one view, floating over the game or in a desktop window.
 
 mod add;
+mod controller;
 pub mod detection;
 pub mod games;
 pub mod hud;
@@ -19,8 +20,8 @@ pub use overlay::sample as overlay_sample;
 use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{
-    App, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement, PathBuilder, Pixels, Render, RenderImage, Rgba, StatefulInteractiveElement as _, Styled,
+    App, AppContext as _, Context, Div, Focusable as _, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ParentElement, PathBuilder, Pixels, Render, RenderImage, Rgba, StatefulInteractiveElement as _, Styled,
     Subscription, Window, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
@@ -85,6 +86,7 @@ pub struct Menu {
     /// The covers on show, by file. None while it is read, or when it cannot be.
     pictures: HashMap<PathBuf, Option<Arc<RenderImage>>>,
     list_scroll: VirtualListScrollHandle,
+    scroll: gpui::ScrollHandle,
     list_focus: FocusHandle,
     /// The card the arrow keys are on.
     cursor: usize,
@@ -166,6 +168,7 @@ impl Menu {
             search,
             pictures: HashMap::new(),
             list_scroll: VirtualListScrollHandle::new(),
+            scroll: gpui::ScrollHandle::new(),
             list_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             cursor: 0,
             values: HashMap::new(),
@@ -321,6 +324,7 @@ impl Menu {
     }
 
     pub fn select(&mut self, id: String, cx: &mut Context<Self>) {
+        self.scroll = gpui::ScrollHandle::new();
         self.selected = Some(id);
         self.tab = Tab::default();
         self.refocus = true;
@@ -354,12 +358,14 @@ impl Menu {
     }
 
     pub fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.scroll = gpui::ScrollHandle::new();
         self.tab = tab;
         cx.notify();
     }
 
     /// From the panel over the game to the whole menu.
     pub fn show_everything(&mut self, cx: &mut Context<Self>) {
+        self.scroll = gpui::ScrollHandle::new();
         (self.quick, self.refocus) = (false, true);
         cx.notify();
     }
@@ -369,6 +375,7 @@ impl Menu {
         if page == Page::Games && self.page == Page::Games {
             self.leave_game(cx);
         }
+        self.scroll = gpui::ScrollHandle::new();
         self.page = page;
         self.stop_capture(cx);
         if page == Page::Preferences && matches!(self.state.read(cx).latest, Latest::Unknown | Latest::Offline) {
@@ -397,9 +404,13 @@ impl Menu {
             && self.page == Page::Games
             && self.selected.is_none()
         {
-            // From anywhere on the page, the arrows go to the covers.
+            if window.has_active_dialog(cx) || self.search.read(cx).focus_handle(cx).is_focused(window) {
+                return;
+            }
             self.list_focus.focus(window, cx);
             cx.notify();
+        } else if !window.has_active_dialog(cx) {
+            controller::navigate(event, window, cx);
         }
     }
 
@@ -537,6 +548,17 @@ impl Render for Menu {
         if std::mem::take(&mut self.refocus) {
             self.focus.focus(window, cx);
         }
+        if self.over_game && self.state.read(cx).pad.is_some() && self.focus.is_focused(window) {
+            let root = self.focus.clone();
+            window.defer(cx, move |window, cx| {
+                if root.is_focused(window) && !window.has_active_dialog(cx) {
+                    crate::pad::send("tab", window, cx);
+                    if root.is_focused(window) {
+                        window.focus_next(cx);
+                    }
+                }
+            });
+        }
         let root = div()
             .id("menu")
             .relative()
@@ -583,10 +605,13 @@ impl Render for Menu {
         }
         // Glass at the side to go on playing with, or in the middle for everything. The rest is the game.
         let quick = self.quick;
+        let pad = self.state.read(cx).pad;
         let dismiss = widgets::plate("dismiss", false, 36., cx, |button| {
             button
-                .icon(IconName::X)
-                .labelled(13., "Esc")
+                .map(|b| match pad {
+                    Some(kind) => b.child(controller::back(kind)).labelled(13., t!("close").into_owned()),
+                    None => b.icon(IconName::X).labelled(13., "Esc"),
+                })
                 .accessibility_label(t!("close").into_owned())
                 .on_click(cx.listener(|menu, _, window, cx| menu.dismiss(window, cx)))
         });

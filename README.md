@@ -126,6 +126,14 @@ Depending on the game, you can change the multiplier immediately, up to the limi
 Feature and multiplier changes made in ANR Companion take effect after you restart the game.
 The button requires OptiScaler and a menu shortcut. You can change the default key, **Insert**, in **Shortcuts**.
 
+On Windows, hold **View + Menu** (Xbox) or **Create + Options** (DualSense and DualSense Edge) for half a second
+to open or close the panel with a game from your library in front. On DualShock 4, hold **Share + Options**.
+Use the D-pad or left stick to move, **A / ✕** to select and **B / ○** to go back or close.
+Use **LB / RB** or **L1 / R1** to move between controls. Use the keyboard for text and shortcut entry.
+Some games still respond to the controller while the menu is open.
+Turn controller support on or off in **Shortcuts**. If you turn it off using the controller, it stays active until you close the menu.
+Controller navigation is not available on Linux yet.
+
 ## Fix a problem
 
 The game's page tells you why ANR is not running, and which driver settings get in its way. If ANR is in the wrong folder or the game refuses it, the app repairs it after you close the game. In a game with an anti-cheat, or one only played online, it changes nothing until you select **Fix**.

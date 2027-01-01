@@ -26,6 +26,7 @@ impl Menu {
     pub(super) fn quick_panel(&mut self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.read(cx);
         let Some(game) = self.selected.as_ref().and_then(|id| state.game(id)).cloned() else { return div() };
+        let pad = state.pad;
         let version = state.config.games.get(&game.id).and_then(|known| known.version.clone());
         let metrics = state.current.as_ref().filter(|current| current.0 == game.id).map(|_| state.metrics.clone());
         let metrics = metrics.unwrap_or_default();
@@ -61,8 +62,11 @@ impl Menu {
             .child(widgets::plate("dismiss", false, 36., cx, |button| {
                 button
                     .px(px(12.))
-                    .icon(IconName::X)
-                    .labelled(11., "Esc")
+                    .map(|b| match pad {
+                        Some(kind) => b.child(super::controller::back(kind))
+                            .labelled(11., t!("close").into_owned()),
+                        None => b.icon(IconName::X).labelled(11., "Esc"),
+                    })
                     .accessibility_label(t!("close").into_owned())
                     .on_click(cx.listener(|menu, _, window, cx| menu.dismiss(window, cx)))
             }));
@@ -168,20 +172,21 @@ impl Menu {
                     .id("quick-body")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_y_scroll().track_scroll(&self.scroll)
                     .flex()
                     .flex_col()
                     .gap(px(if compact { 6. } else { 12. }))
                     .child(performance)
-                    .child(features)
-                    .children(limit)
-                    .children(adjust)
-                    .child(style)
+                    .child(self.row("features", features))
+                    .children(limit.map(|d| self.row("limit", d)))
+                    .children(adjust.map(|d| self.row("live", d)))
+                    .child(self.row("style", style))
                     .child(small(t!(if live { "quick.live_help" } else { "quick.restart" }).into_owned()))
                     .when(!here, |d| d.child(small(t!("quick.overlay_off").into_owned()))),
             )
             .child(actions)
             .child(everything)
+            .children(pad.map(super::controller::hints))
     }
 
     fn choice(&self, name: String, picker: AnyElement) -> Div {
@@ -207,7 +212,10 @@ impl Menu {
             .role(gpui::Role::Switch)
             .aria_label(name)
             .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
-            .focus_visible(|d| d.border_color(theme::TEXT))
+            .focus_visible(|d| d.shadow(vec![
+                super::material::shadow(0., 0., 3., theme::TEXT.into()),
+                super::material::shadow(0., 0., 1., theme::INK.into()),
+            ]))
             .on_click(cx.listener(move |menu, _, _, cx| menu.turn_field(&id, field, !on, cx)))
             .child(Icon::new(games::feature_icon(field.id)).size(px(18.)))
             .child(

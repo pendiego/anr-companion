@@ -122,19 +122,38 @@ impl Menu {
     }
 
     pub(super) fn shortcuts_page(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = Action::ALL.chunks(3).map(|row| {
-            div().flex_none().flex().gap(px(16.)).children(row.iter().map(|&action| self.shortcut(action, cx)))
+        let controller = self.windows.then(|| {
+            let state = self.state.clone();
+            let enabled = state.read(cx).config.controller;
+            let name = t!("shortcuts.controller").into_owned();
+            let toggle = super::material::Toggle::new("controller", enabled, name.clone(), move |on, _, cx| {
+                state.update(cx, |s, cx| {
+                    s.config.controller = on;
+                    s.save_config();
+                    cx.notify();
+                });
+            });
+            widgets::surface(20.).flex_none().p(px(16.)).flex().flex_col().gap(px(6.))
+                .child(widgets::setting_row(name, Some(t!("shortcuts.hold").into_owned().into()), toggle))
+                .child(super::controller::chord(crate::pad::PadKind::Xbox))
+                .child(super::controller::chord(crate::pad::PadKind::PlayStation))
+                .child(widgets::caption(t!("shortcuts.pad_warning").into_owned()))
+        });
+        let rows = Action::ALL.chunks(3).enumerate().map(|(i, row)| {
+            let keys = div().flex().gap(px(16.)).children(row.iter().map(|&action| self.shortcut(action, cx)));
+            self.row(("keys", i), keys)
         });
         let rows: Vec<_> = rows.collect();
         div()
             .id("shortcuts-page")
             .size_full()
             .min_w_0()
-            .overflow_y_scroll()
+            .overflow_y_scroll().track_scroll(&self.scroll)
             .flex()
             .flex_col()
             .gap(px(16.))
             .child(widgets::page_title(t!("shortcuts.title").into_owned(), t!("shortcuts.help").into_owned()))
+            .children(controller.map(|d| self.row("pad", d)))
             .children(rows)
     }
 }

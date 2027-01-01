@@ -207,7 +207,24 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
     liquid: &Liquid,
     cx: &App,
 ) -> AnyElement {
+    let values: Vec<_> = options.iter().map(|o| o.0).collect();
+    let pick = on_select.clone();
     div()
+        .id(format!("choices-{id}"))
+        .tab_index(0)
+        .focus_visible(|d| d.shadow(vec![super::material::shadow(0., 0., 2., theme::TEXT.into())]))
+        .on_key_down(move |event, window, cx| {
+            let key = event.keystroke.key.as_str();
+            if !matches!(key, "left" | "right") || event.keystroke.modifiers.modified() {
+                return;
+            }
+            let at = values.iter().position(|v| Some(*v) == selected);
+            let next = at.map_or(0, |i| if key == "left" { i.saturating_sub(1) } else { i + 1 });
+            if let Some(&value) = values.get(next) && Some(value) != selected {
+                pick(value, window, cx);
+            }
+            cx.stop_propagation();
+        })
         .relative()
         .flex_none()
         .flex()
@@ -221,7 +238,7 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
             let (value, on_select) = (*value, on_select.clone());
             let chosen = Some(value) == selected;
             div().relative().when(fill, |d| d.flex_1().min_w_0()).when(chosen, |d| d.child(liquid.mark())).child(
-                ghost((id, i), chosen, cx)
+                ghost((id, i), chosen, cx).tab_stop(false)
                     .h(px(32.))
                     .px(px(if fill { 4. } else { 16. }))
                     .when(fill, |b| b.w_full())

@@ -216,19 +216,19 @@ impl Menu {
         let picker = self.style_picker("style", cx);
         let appearance = widgets::card(t!("overlay.appearance").into_owned())
             .child(widgets::line())
-            .child(picker)
+            .child(self.row("style", picker))
             .child(widgets::line())
-            .child(widgets::setting_row(
+            .child(self.row("position", widgets::setting_row(
                 t!("overlay.position").into_owned(),
                 Some(t!("overlay.position_help").into_owned().into()),
                 grid,
-            ))
+            )))
             .child(widgets::line())
-            .child(slider_row("overlay.scale", &scale, cfg.scale))
+            .child(self.row("scale", slider_row("overlay.scale", &scale, cfg.scale)))
             .child(widgets::line())
-            .child(slider_row("overlay.opacity", &opacity, cfg.opacity))
+            .child(self.row("opacity", slider_row("overlay.opacity", &opacity, cfg.opacity)))
             .child(widgets::line())
-            .child(widgets::setting_row(t!("overlay.accent").into_owned(), None, accents));
+            .child(self.row("accent", widgets::setting_row(t!("overlay.accent").into_owned(), None, accents)));
 
         type Metric = (&'static str, &'static str, bool, fn(&mut Hud));
         let metrics: [Metric; 6] = [
@@ -250,13 +250,14 @@ impl Menu {
             .when(cfg.style != HudStyle::Card, |d| d.child(widgets::hint(t!("overlay.metrics_help").into_owned())));
 
         let controls = div().flex().flex_col().gap(px(12.)).child(appearance)
-            .when(cfg.style != HudStyle::Minimal, |d| d.child(metrics));
+            .when(cfg.style != HudStyle::Minimal, |d| d.child(self.row("metrics", metrics)));
         let body = div().id("overlay-body").flex_1().min_h_0().flex().gap(px(16.));
         let body = if wide {
             body.child(preview)
-                .child(controls.id("overlay-controls").flex_none().w(px(432.)).h_full().overflow_y_scroll())
+                .child(controls.id("overlay-controls").flex_none().w(px(432.)).h_full()
+                    .overflow_y_scroll().track_scroll(&self.scroll))
         } else {
-            body.flex_col().overflow_y_scroll().child(preview).child(controls.flex_none())
+            body.flex_col().overflow_y_scroll().track_scroll(&self.scroll).child(preview).child(controls.flex_none())
         };
         div()
             .size_full()

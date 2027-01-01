@@ -407,7 +407,7 @@ impl Menu {
             .id("game-body")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .overflow_y_scroll().track_scroll(&self.scroll)
             .flex()
             .flex_col()
             .gap(px(12.))
@@ -419,7 +419,7 @@ impl Menu {
         // In a folder the game does not use: there is something to repair, not to install.
         let astray = !installed && game.strays().next().is_some();
         if !installed && !astray {
-            body = body.child(self.offer(game, compat, fine, dialog, cx)).child(
+            body = body.child(self.row("offer", self.offer(game, compat, fine, dialog, cx))).child(
                 div().flex_none().flex().gap(px(12.)).children(
                     ["sr", "rr", "fg"].map(|id| feature(id, widgets::tr(&format!("field.{id}.help")), false, None)),
                 ),
@@ -427,7 +427,7 @@ impl Menu {
         } else {
             body = body.child(answers(game, compat, blocked));
         }
-        body = body.children(self.launch_options(game, cx));
+        body = body.children(self.launch_options(game, cx).map(|d| self.row("launch", d)));
 
         let options = |group: Group, menu: &mut Menu, cx: &mut Context<Menu>| {
             let mut card = widgets::card(widgets::tr(&format!("group.{}", group.id())));
@@ -463,7 +463,7 @@ impl Menu {
                         tiles = tiles.child(feature(field.id, help, on, Some(toggle.into_any_element())));
                     }
                     let (left, right) = (options(Group::FrameGen, self, cx), options(Group::Quality, self, cx));
-                    body = body.child(tiles).child(share(left, right));
+                    body = body.child(self.row("features", tiles)).child(share(left, right));
                 }
                 Tab::Advanced => body = body.children(options(Group::Advanced, self, cx)),
                 Tab::OptiScaler => {
@@ -478,7 +478,7 @@ impl Menu {
                         });
                         let help = t!("game.open_opti").into_owned().into();
                         let row = widgets::setting_row("OptiScaler.ini", Some(help), open);
-                        right = right.map(|card| card.child(widgets::line()).child(row));
+                        right = right.map(|card| card.child(widgets::line()).child(self.row("ini", row)));
                     }
                     body = body.child(share(left, right));
                 }
@@ -781,6 +781,6 @@ impl Menu {
                     .into_any_element()
             }
         };
-        widgets::setting_row(name.clone(), Some(help.into()), control)
+        self.row(field.id, widgets::setting_row(name.clone(), Some(help.into()), control))
     }
 }

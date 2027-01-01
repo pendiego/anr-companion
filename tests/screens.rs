@@ -1162,3 +1162,107 @@ fn live_adjustment() {
         h.menu(&format!("{}-live-adjustment", language.locale()), &state, (880., 600.), true, |_, _, _| {});
     }
 }
+
+#[test]
+fn controller_panel() {
+    use anr_companion::pad::{PadKind, send};
+    let mut h = Harness::new("controller");
+    for lang in [Language::En, Language::PtBr] {
+        let state = h.state(lang);
+        state_running(&mut h, &state);
+        for pad in [PadKind::Xbox, PadKind::PlayStation] {
+            h.cx.update(|cx| state.update(cx, |s, _| {
+                s.current = Some(("test:Hogwarts Legacy".into(), 1));
+                s.pad = Some(pad);
+            }));
+            let window = h.cx.open_window(size(px(880.), px(600.)), |window, cx| {
+                let view = cx.new(|cx| Menu::for_platform(state.clone(), true, window, cx, true));
+                view.update(cx, |menu, cx| menu.set_backdrop(frame(880, 600), cx));
+                let behind = Behind::Scene(scene_image(880, 600));
+                let over = cx.new(|_| Over { view: view.into(), behind });
+                cx.new(|cx| Root::new(over, window, cx))
+            }).unwrap();
+            let window = AnyWindowHandle::from(window);
+            h.cx.run_until_parked();
+            let mut stops = Vec::new();
+            for i in 0..=10 {
+                let focus = h.cx.update_window(window, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    if i > 0 {
+                        send("down", window, cx);
+                    }
+                    window.focused(cx).unwrap()
+                }).unwrap();
+                h.cx.run_until_parked();
+                if i == 2 {
+                    h.shot(&format!("{}-pad-{pad:?}", lang.locale()), window);
+                }
+                if i == 10 {
+                    assert!(focus == stops[0], "after ten items the focus returns to Close");
+                } else {
+                    assert!(!stops.contains(&focus), "repeated focus at {i}");
+                    stops.push(focus);
+                }
+            }
+            for key in ["down", "down", "down", "down", "enter"] {
+                h.cx.update_window(window, |_, window, cx| send(key, window, cx)).unwrap();
+                h.cx.run_until_parked();
+            }
+            h.cx.update(|cx| state.update(cx, |s, _| {
+                assert_eq!(s.press.take(), Some(s.config.shortcuts.opti_menu.clone()));
+            }));
+        }
+    }
+}
+
+#[test]
+fn controller_settings() {
+    use anr_companion::pad::{PadKind, send};
+    let mut h = Harness::new("controller-settings");
+    for language in [Language::En, Language::PtBr] {
+        let state = h.state(language);
+        state_running(&mut h, &state);
+        h.cx.update(|cx| state.update(cx, |s, _| {
+            s.current = Some(("test:Hogwarts Legacy".into(), 1));
+            s.pad = Some(PadKind::Xbox);
+        }));
+        for page in [Page::Shortcuts, Page::Games, Page::Overlay, Page::Preferences] {
+            let window = h.cx.open_window(size(px(880.), px(600.)), |window, cx| {
+                let view = cx.new(|cx| Menu::for_platform(state.clone(), true, window, cx, true));
+                view.update(cx, |menu, cx| {
+                    menu.set_backdrop(frame(880, 600), cx);
+                    menu.show_everything(cx);
+                    if page != Page::Games {
+                        menu.go(page, cx);
+                    }
+                });
+                cx.new(|cx| Root::new(view, window, cx))
+            }).unwrap();
+            let window = AnyWindowHandle::from(window);
+            let name = format!("{}-settings-pad-{page:?}", language.locale());
+            h.cx.run_until_parked();
+            h.shot(&name, window);
+            let mut stops = Vec::new();
+            for _ in 0..60 {
+                let focus = h.cx.update_window(window, |_, window, cx| {
+                    send("down", window, cx);
+                    window.focused(cx).unwrap()
+                }).unwrap();
+                h.cx.run_until_parked();
+                h.cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+                if stops.first() == Some(&focus) {
+                    break;
+                }
+                assert!(!stops.contains(&focus), "{page:?} focus stuck at {}", stops.len());
+                stops.push(focus);
+            }
+            assert!((10..60).contains(&stops.len()), "{page:?}");
+            for _ in 0..2 {
+                h.cx.update_window(window, |_, window, cx| send("up", window, cx)).unwrap();
+            }
+            h.cx.run_until_parked();
+            h.shot(&format!("{name}-last"), window);
+            h.cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+        }
+    }
+}

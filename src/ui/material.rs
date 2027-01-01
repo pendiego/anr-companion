@@ -35,7 +35,7 @@ fn xy(p: Point<Pixels>) -> [f32; 2] {
     [p.x.as_f32(), p.y.as_f32()]
 }
 
-fn shadow(y: f32, blur: f32, spread: f32, color: Hsla) -> BoxShadow {
+pub(super) fn shadow(y: f32, blur: f32, spread: f32, color: Hsla) -> BoxShadow {
     BoxShadow { color, offset: point(px(0.), px(y)), blur_radius: px(blur), spread_radius: px(spread), inset: false }
 }
 
@@ -521,7 +521,10 @@ impl RenderOnce for Toggle {
             .items_center()
             .gap(px(10.))
             .rounded(px(13.))
-            .focus_visible(|s| s.shadow(vec![shadow(0., 0., 3., white(0.95))]))
+            .focus_visible(|s| s.shadow(vec![
+                shadow(0., 0., 2., black(0.95)),
+                shadow(0., 0., 4., white(0.95)),
+            ]))
             .child(
                 canvas(
                     |_, _, _| (),
@@ -583,7 +586,12 @@ impl RenderOnce for Knob {
             }
         };
         let (press, release, release_out) = (hold(true), hold(false), hold(false));
-        BaseSlider::new(&self.state)
+        // The slider owns left and right. Up and down leave the row.
+        div().flex_1().capture_key_down(|event, window, cx| {
+            if matches!(event.keystroke.key.as_str(), "up" | "down") {
+                super::controller::navigate(event, window, cx);
+            }
+        }).child(BaseSlider::new(&self.state)
             .track_focus(&focus.tab_index(0).tab_stop(true))
             .accessibility_label(self.name)
             .flex()
@@ -624,7 +632,7 @@ impl RenderOnce for Knob {
                                 ),
                         ),
                 ),
-            )
+            ))
     }
 }
 

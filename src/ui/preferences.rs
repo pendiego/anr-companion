@@ -372,8 +372,9 @@ impl Menu {
             .child(widgets::line())
             .child(row("preferences.bug_help", t!("preferences.bug_where").into_owned(), bug.into_any_element()));
 
-        let column = |cards: [Div; 2]| div().flex().flex_col().gap(px(12.)).children(cards);
-        let (left, right) = (column([general, updates]), column([privacy, about_card]));
+        let column = |cards: [super::controller::Row; 2]| div().flex().flex_col().gap(px(12.)).children(cards);
+        let left = column([self.row("general", general), self.row("updates", updates)]);
+        let right = column([self.row("privacy", privacy), self.row("about", about_card)]);
         let columns = div().flex_none().flex().gap(px(if wide { 16. } else { 12. }));
         let columns = if wide {
             columns.items_start().child(left.flex_1().min_w_0()).child(right.flex_1().min_w_0())
@@ -387,6 +388,9 @@ impl Menu {
             .flex_col()
             .gap(px(14.))
             .child(widgets::page_title(t!("preferences.title").into_owned(), about))
-            .child(div().id("preferences-page").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().child(columns))
+            .child(
+                div().id("preferences-page").flex_1().min_h_0().overflow_y_scroll()
+                    .track_scroll(&self.scroll).flex().flex_col().child(columns),
+            )
     }
 }

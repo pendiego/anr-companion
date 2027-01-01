@@ -1250,3 +1250,21 @@ quick.live:
 quick.live_help:
   en: "Features and multiplier changes here apply after a restart. In OptiScaler, the multiplier can change right away."
   pt-BR: "Aqui, recursos e multiplicador valem ao reiniciar o jogo. No OptiScaler, o multiplicador pode mudar na hora."
+shortcuts.controller:
+  en: "Open the menu with a controller"
+  pt-BR: "Abrir o menu com o controle"
+shortcuts.hold:
+  en: "Hold for half a second"
+  pt-BR: "Segure por meio segundo"
+shortcuts.pad_warning:
+  en: "Some games still respond to the controller while the menu is open."
+  pt-BR: "Alguns jogos continuam respondendo ao controle com o menu aberto."
+quick.move:
+  en: "Move"
+  pt-BR: "Mover"
+quick.choose:
+  en: "Select"
+  pt-BR: "Escolher"
+quick.pad_warning:
+  en: "The game may still respond to your controller."
+  pt-BR: "O jogo ainda pode responder ao controle."
