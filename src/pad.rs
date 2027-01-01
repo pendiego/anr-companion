@@ -40,6 +40,18 @@ pub enum PadKind {
     PlayStation,
 }
 
+/// Whose symbols to show once the controllers add up to `pad`; they showed `last`, with `told` held.
+pub fn kind(last: PadKind, told: Pad, pad: Pad, sony: bool) -> PadKind {
+    if sony {
+        PadKind::PlayStation
+    } else if told == Pad::default() && pad != Pad::default() {
+        // Only a press from rest: Steam Input's virtual controller lets go after the real PlayStation one.
+        PadKind::Xbox
+    } else {
+        last
+    }
+}
+
 /// What reading the devices has to tell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -83,27 +95,30 @@ pub fn hat(value: u32, min: i32) -> u8 {
     usize::try_from(i64::from(value) - i64::from(min)).ok().and_then(|i| STEPS.get(i)).copied().unwrap_or(0)
 }
 
-/// An axis from 0 to `max`, y growing downwards. Half way out counts as pointing.
-pub fn stick(x: u32, y: u32, max: u32) -> u8 {
-    let (low, high) = (max / 4, max - max / 4);
-    let mut bits = 0;
-    if x < low {
-        bits |= LEFT;
+/// An axis from 0 to `max`, y growing downwards: one way at a time, the one it is pushed furthest in, from half way
+/// out. `was`, where it pointed before, holds until well back or clearly overtaken, so that a trembling or slanted
+/// stick does not press twice.
+pub fn stick(x: u32, y: u32, max: u32, was: u8) -> u8 {
+    let max = i64::from(max);
+    let (dx, dy) = (2 * i64::from(x) - max, 2 * i64::from(y) - max);
+    let furthest = dx.abs().max(dy.abs());
+    let out = |way| match way {
+        LEFT => -dx,
+        RIGHT => dx,
+        UP => -dy,
+        DOWN => dy,
+        _ => 0,
+    };
+    // Still 40% out keeps it, unless the other axis is over a quarter further.
+    if out(was) > max * 2 / 5 && out(was) * 5 >= furthest * 4 {
+        return was;
     }
-    if x > high {
-        bits |= RIGHT;
-    }
-    if y < low {
-        bits |= UP;
-    }
-    if y > high {
-        bits |= DOWN;
-    }
-    bits
+    let way = [LEFT, RIGHT, UP, DOWN].into_iter().find(|&way| out(way) == furthest && furthest > max / 2);
+    way.unwrap_or(0)
 }
 
-/// `XINPUT_GAMEPAD`: its button word, triggers and left stick (y grows upwards there).
-pub fn xinput(word: u16, left_trigger: u8, right_trigger: u8, x: i16, y: i16) -> Pad {
+/// `XINPUT_GAMEPAD`: its button word, triggers and left stick (y grows upwards there). `was`: see [`stick`].
+pub fn xinput(word: u16, left_trigger: u8, right_trigger: u8, x: i16, y: i16, was: u8) -> Pad {
     const BUTTONS: [(u16, u16); 10] = [
         (0x1000, A),
         (0x2000, B),
@@ -128,7 +143,7 @@ pub fn xinput(word: u16, left_trigger: u8, right_trigger: u8, x: i16, y: i16) ->
         .filter(|(from, _)| word & from != 0)
         .fold(0, |all, (_, to)| all | to);
     let unsigned = |v: i16| (i32::from(v) + 32768) as u32;
-    Pad { buttons, dpad, stick: stick(unsigned(x), 65535 - unsigned(y), 65535) }
+    Pad { buttons, dpad, stick: stick(unsigned(x), 65535 - unsigned(y), 65535, was) }
 }
 
 /// Button usages of the HID face of an XInput controller, numbered from 1. Its triggers share one axis: left out.
@@ -159,8 +174,8 @@ pub fn sony_model(vendor: u32, product: u32) -> Option<Sony> {
 }
 
 /// One input report, byte 0 being its number. `None` for a cut or unknown one, which changes nothing.
-/// The connection decides, not the size: Windows may pad a short report.
-pub fn sony_report(model: Sony, bluetooth: bool, report: &[u8]) -> Option<Pad> {
+/// The connection decides, not the size: Windows may pad a short report. `was`: see [`stick`].
+pub fn sony_report(model: Sony, bluetooth: bool, report: &[u8], was: u8) -> Option<Pad> {
     // (size, first stick byte, first button byte)
     let (size, sticks, first) = match (model, bluetooth, *report.first()?) {
         (Sony::DualShock4, false, 0x01) => (64, 1, 5),
@@ -182,7 +197,7 @@ pub fn sony_report(model: Sony, bluetooth: bool, report: &[u8]) -> Option<Pad> {
     Some(Pad {
         buttons,
         dpad: hat(u32::from(low & 0x0F), 0),
-        stick: stick(report[sticks].into(), report[sticks + 1].into(), 255),
+        stick: stick(report[sticks].into(), report[sticks + 1].into(), 255, was),
     })
 }
 
@@ -250,9 +265,17 @@ impl Navigator {
             return presses;
         }
         if mode == Mode::Open {
-            let pushed = directions & !(last.dpad | last.stick);
-            let first = [UP, DOWN, LEFT, RIGHT].into_iter().find(|way| pushed & way != 0);
             let again = self.arrow.filter(|(way, _)| directions & way != 0);
+            let fresh = directions & !(last.dpad | last.stick);
+            // While a way is held only the d-pad takes over from it. Once it is let go, so does wherever the stick
+            // points by then.
+            let stick = match (again, self.arrow) {
+                (Some(_), _) => 0,
+                (None, Some(_)) => pad.stick,
+                (None, None) => pad.stick & fresh,
+            };
+            let pushed = (pad.dpad & fresh) | stick;
+            let first = [UP, DOWN, LEFT, RIGHT].into_iter().find(|way| pushed & way != 0);
             self.arrow = match (first, again) {
                 (Some(way), _) => {
                     presses.push(Press::Key(arrow(way)));

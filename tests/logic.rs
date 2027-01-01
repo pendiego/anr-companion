@@ -2656,19 +2656,19 @@ fn every_playstation_report_is_read() {
         (DualSense, true, 0x31, 78, 2, 9),
     ] {
         let mut bytes = sony(id, size, sticks, buttons);
-        assert_eq!(pad::sony_report(model, bluetooth, &bytes), Some(SONY_HELD), "{model:?} {bluetooth} {id:#x}");
-        assert_eq!(pad::sony_report(model, bluetooth, &bytes[..size - 1]), None, "cut {id:#x}");
+        assert_eq!(pad::sony_report(model, bluetooth, &bytes, 0), Some(SONY_HELD), "{model:?} {bluetooth} {id:#x}");
+        assert_eq!(pad::sony_report(model, bluetooth, &bytes[..size - 1], 0), None, "cut {id:#x}");
         // Windows may pad a short report: the connection still says which it is.
         bytes.resize(size.max(78), 0);
-        assert_eq!(pad::sony_report(model, bluetooth, &bytes), Some(SONY_HELD), "padded {model:?} {id:#x}");
+        assert_eq!(pad::sony_report(model, bluetooth, &bytes, 0), Some(SONY_HELD), "padded {model:?} {id:#x}");
     }
-    assert_eq!(pad::sony_report(DualSense, false, &[]), None);
-    assert_eq!(pad::sony_report(DualSense, false, &sony(0x31, 78, 2, 9)), None);
-    assert_eq!(pad::sony_report(DualShock4, false, &sony(0x02, 64, 1, 5)), None);
+    assert_eq!(pad::sony_report(DualSense, false, &[], 0), None);
+    assert_eq!(pad::sony_report(DualSense, false, &sony(0x31, 78, 2, 9), 0), None);
+    assert_eq!(pad::sony_report(DualShock4, false, &sony(0x02, 64, 1, 5), 0), None);
     let mut resting = sony(0x01, 64, 1, 8);
     resting[1..5].copy_from_slice(&[128; 4]);
     resting[8..10].copy_from_slice(&[0x08, 0]);
-    assert_eq!(pad::sony_report(DualSense, false, &resting), Some(Pad::default()));
+    assert_eq!(pad::sony_report(DualSense, false, &resting, 0), Some(Pad::default()));
     assert_eq!(pad::sony_model(0x054C, 0x0CE6), Some(DualSense));
     assert_eq!(pad::sony_model(0x054C, 0x09CC), Some(DualShock4));
     assert_eq!(pad::sony_model(0x045E, 0x0CE6), None);
@@ -2676,7 +2676,7 @@ fn every_playstation_report_is_read() {
 
 #[test]
 fn xbox_reads_the_same_both_ways_and_counts_once() {
-    let read = pad::xinput(0x0020 | 0x0010 | 0x1000 | 0x1, 200, 0, 0, i16::MAX);
+    let read = pad::xinput(0x0020 | 0x0010 | 0x1000 | 0x1, 200, 0, 0, i16::MAX, 0);
     assert_eq!(read, Pad { buttons: pad::A | pad::LT | pad::VIEW | pad::MENU, dpad: pad::UP, stick: pad::UP });
     // Usages A, View and Menu, and the hat starting at 1.
     assert_eq!(pad::xbox_hid_buttons(&[1, 7, 8, 40, 0]), pad::A | pad::VIEW | pad::MENU);
@@ -2824,4 +2824,69 @@ fn the_controller_presses_once_and_only_a_real_key_hides_it(cx: &mut gpui::TestA
     state.read_with(cx, |state, _| assert_eq!(state.pad, Some(PadKind::Xbox)));
     cx.simulate_keystrokes("down");
     state.read_with(cx, |state, _| assert_eq!(state.pad, None));
+}
+
+fn pushed(stick: u8) -> Pad {
+    Pad { stick, ..Default::default() }
+}
+
+#[test]
+fn a_slanted_or_trembling_stick_presses_once() {
+    let mut navigator = Navigator::default();
+    assert_eq!(navigator.update(pushed(pad::UP), Mode::Open, 0), [Press::Key("up")]);
+    assert_eq!(navigator.update(pushed(pad::UP | pad::RIGHT), Mode::Open, 10), []);
+    // The stick has moved on: with Steam Input, its virtual controller is a moment behind.
+    assert_eq!(navigator.update(pushed(pad::RIGHT), Mode::Open, 20), [Press::Key("right")]);
+    assert_eq!(navigator.update(Pad::default(), Mode::Open, 30), []);
+
+    // Trembling right where it starts to count.
+    let (mut presses, mut way) = (Vec::new(), 0);
+    for (i, x) in [0xC001, 0xBFFF, 0xC001, 0xBFFF, 0xC001].into_iter().enumerate() {
+        way = pad::stick(x, 0x8000, 0xFFFF, way);
+        presses.extend(navigator.update(pushed(way), Mode::Open, 100 + 10 * i as u64));
+    }
+    assert_eq!(presses, [Press::Key("right")]);
+    assert_eq!(navigator.update(Pad::default(), Mode::Open, 200), []);
+
+    // Turned slowly from up to right, then trembling across the diagonal: one step each.
+    let around = [(0x8000, 0), (0xA000, 0x1000), (0xC800, 0x2000), (0xD800, 0x2900), (0xE000, 0x3800)];
+    let diagonal = [(0xD800, 0x2700), (0xD800, 0x2900), (0xD800, 0x2700), (0xFFFF, 0x8000)];
+    let (mut presses, mut way) = (Vec::new(), 0);
+    for (i, (x, y)) in around.into_iter().chain(diagonal).enumerate() {
+        way = pad::stick(x, y, 0xFFFF, way);
+        presses.extend(navigator.update(pushed(way), Mode::Open, 300 + 10 * i as u64));
+    }
+    assert_eq!(presses, [Press::Key("up"), Press::Key("right")]);
+    // Let go well back, not at the first step towards the centre.
+    assert_eq!(pad::stick(0xB400, 0x8000, 0xFFFF, pad::RIGHT), pad::RIGHT);
+    assert_eq!(pad::stick(0xB000, 0x8000, 0xFFFF, pad::RIGHT), 0);
+    assert_eq!(pad::stick(0xB400, 0x8000, 0xFFFF, 0), 0);
+}
+
+#[test]
+fn playstation_symbols_stay_while_steam_input_lets_go() {
+    let (rest, cross) = (Pad::default(), buttons(pad::A));
+    let seen = pad::kind(PadKind::Xbox, rest, cross, true);
+    assert_eq!(seen, PadKind::PlayStation);
+    // The virtual controller is still down when the real one is up.
+    let seen = pad::kind(seen, cross, cross, false);
+    assert_eq!(seen, PadKind::PlayStation);
+    let seen = pad::kind(seen, cross, rest, false);
+    assert_eq!(seen, PadKind::PlayStation);
+    // A press from rest on an Xbox controller alone.
+    assert_eq!(pad::kind(seen, rest, cross, false), PadKind::Xbox);
+}
+
+#[test]
+fn the_tray_names_a_game_that_runs_without_anr() {
+    let t = Temp::new("tray-game");
+    exe(&t, "game/game.exe", 10);
+    let path = t.0.join("game/game.exe");
+    let mut state = one_game(&t);
+    assert_eq!(state.games[0].kind, InstallKind::None);
+    assert!(state.tray_game().is_none(), "nothing is running");
+    state.set_processes([(7, path.as_path())].into_iter());
+    assert_eq!(state.tray_game().map(|(game, active)| (game.id.as_str(), active)), Some(("g", false)));
+    state.set_processes([].into_iter());
+    assert!(state.tray_game().is_none());
 }

@@ -101,11 +101,7 @@ fn run(events: &Sender<Event>, stop: &AtomicBool) {
         let now = start.elapsed().as_millis() as u64;
         let (raw, sony, devices) = DEVICES.with_borrow(Devices::sum);
         let pad = xinput.read(now).or(raw);
-        let whose = match pad {
-            _ if sony => PadKind::PlayStation,
-            pad if pad != Pad::default() => PadKind::Xbox,
-            _ => kind,
-        };
+        let whose = pad::kind(kind, told, pad, sony);
         let mut news = Vec::new();
         if (pad, whose) != (told, kind) {
             (told, kind) = (pad, whose);
@@ -221,11 +217,12 @@ impl XInput {
             if self.slots[i].is_none() && now < self.retry[i] {
                 continue;
             }
+            let was = self.slots[i].map_or(0, |pad| pad.stick);
             let mut state = XINPUT_STATE::default();
             // SAFETY: fills the state of one of the four places.
             self.slots[i] = (unsafe { get(i as u32, &mut state) } == ERROR_SUCCESS.0).then(|| {
                 let g = state.Gamepad;
-                pad::xinput(g.wButtons.0, g.bLeftTrigger, g.bRightTrigger, g.sThumbLX, g.sThumbLY)
+                pad::xinput(g.wButtons.0, g.bLeftTrigger, g.bRightTrigger, g.sThumbLX, g.sThumbLY, was)
             });
             if self.slots[i].is_none() {
                 self.retry[i] = now + 1000;
@@ -425,10 +422,11 @@ impl Devices {
         let hid = self.hid;
         let Some(device) = self.known.get_mut(&(device.0 as isize)) else { return };
         for report in reports.chunks_exact(length) {
+            let was = device.pad.stick;
             let pad = match &device.kind {
-                Kind::Sony { model, bluetooth } => pad::sony_report(*model, *bluetooth, report),
+                Kind::Sony { model, bluetooth } => pad::sony_report(*model, *bluetooth, report, was),
                 Kind::Xbox { preparsed, hat_min, max } => {
-                    hid.and_then(|api| xbox(api, preparsed, *hat_min, *max, report))
+                    hid.and_then(|api| xbox(api, preparsed, *hat_min, *max, report, was))
                 }
                 Kind::Other => return,
             };
@@ -439,7 +437,7 @@ impl Devices {
     }
 }
 
-fn xbox(hid: HidApi, preparsed: &[u64], hat_min: i32, max: [u32; 2], report: &[u8]) -> Option<Pad> {
+fn xbox(hid: HidApi, preparsed: &[u64], hat_min: i32, max: [u32; 2], report: &[u8], was: u8) -> Option<Pad> {
     let data = PHIDP_PREPARSED_DATA(preparsed.as_ptr() as isize);
     let mut bytes = report.to_vec();
     let mut usages = [0u16; 32];
@@ -464,7 +462,7 @@ fn xbox(hid: HidApi, preparsed: &[u64], hat_min: i32, max: [u32; 2], report: &[u
         (Some(x), Some(y)) => {
             // Both axes on the same scale.
             let scale = |v: u32, max: u32| (u64::from(v) * 65535 / u64::from(max.max(1))) as u32;
-            pad::stick(scale(x, max[0]), scale(y, max[1]), 65535)
+            pad::stick(scale(x, max[0]), scale(y, max[1]), 65535, was)
         }
         _ => 0,
     };

@@ -173,6 +173,16 @@ impl AppState {
         self.games.iter().find(|g| g.id == id)
     }
 
+    /// The game the tray menu names, and whether ANR is at work in it. One without ANR is running, never `current`.
+    pub fn tray_game(&self) -> Option<(&Game, bool)> {
+        if let Some((id, _)) = &self.current {
+            // The same test as in the panel over the game (ui/quick.rs).
+            let active = self.metrics.has_data() && self.metrics.warning.is_none();
+            return Some((self.game(id)?, active));
+        }
+        self.games.iter().find(|game| self.running.contains(&game.id)).map(|game| (game, false))
+    }
+
     pub fn hud_enabled(&self, id: &str) -> bool {
         self.config.games.get(id).is_none_or(|g| g.hud_enabled)
     }

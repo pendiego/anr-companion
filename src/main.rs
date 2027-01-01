@@ -144,9 +144,7 @@ struct Controller {
 }
 
 fn tray_labels(state: &AppState) -> TrayLabels {
-    let game = state.current.as_ref().and_then(|current| state.game(&current.0)).map(|game| {
-        // The same test as in the panel over the game (ui/quick.rs).
-        let active = state.metrics.has_data() && state.metrics.warning.is_none();
+    let game = state.tray_game().map(|(game, active)| {
         format!("{} · {}", game.name, t!(if active { "quick.active" } else { "quick.inactive" }))
     });
     TrayLabels {
