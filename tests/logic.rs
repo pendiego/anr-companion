@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::{BufRead, BufReader, Write},
     path::PathBuf,
@@ -17,7 +17,9 @@ use anr_companion::{
     ini::IniFile,
     report,
     install::{self, Package, Plan},
+    risk::{self, Risk},
     state::AppState,
+    steam::{self, Play},
     telemetry::{Metrics, Monitor},
     ui::material,
     updater::Latest,
@@ -2007,4 +2009,252 @@ fn the_glass_shows_what_lies_under_the_menu() {
     assert_eq!(crop([0, 100, 640, 820], [-640, 100], [1280, 720]), Some([640, 0, 1280, 720]));
     // A picture that has not caught up with the window yet.
     assert_eq!(crop([900, 900, 1000, 1000], [0, 0], [800, 600]), None);
+}
+
+/// One name of a binary VDF: written out, or its number in the table of `keys`, as since v41.
+fn vdf_name(vdf: &mut Vec<u8>, keys: &mut Option<Vec<String>>, kind: u8, name: &str) {
+    vdf.push(kind);
+    let Some(keys) = keys else { return vdf.extend(name.bytes().chain([0])) };
+    let at = keys.iter().position(|key| key == name).unwrap_or_else(|| {
+        keys.push(name.into());
+        keys.len() - 1
+    });
+    vdf.extend((at as u32).to_le_bytes());
+}
+
+/// An app's binary VDF, with these store categories.
+fn app_vdf(categories: &[u32], keys: &mut Option<Vec<String>>) -> Vec<u8> {
+    let mut vdf = Vec::new();
+    vdf_name(&mut vdf, keys, 0, "appinfo");
+    vdf_name(&mut vdf, keys, 2, "appid");
+    vdf.extend(7u32.to_le_bytes());
+    vdf_name(&mut vdf, keys, 0, "common");
+    vdf_name(&mut vdf, keys, 1, "name");
+    vdf.extend(b"Game\0");
+    vdf_name(&mut vdf, keys, 0, "category");
+    for n in categories {
+        vdf_name(&mut vdf, keys, 2, &format!("category_{n}"));
+        vdf.extend(1u32.to_le_bytes());
+    }
+    // The ends of `category`, `common`, `appinfo` and the whole.
+    vdf.extend([8u8; 4]);
+    vdf
+}
+
+/// A table of strings, each closed by a zero.
+fn string_table(keys: &[String]) -> Vec<u8> {
+    keys.iter().flat_map(|key| key.bytes().chain([0])).collect()
+}
+
+/// `appinfo.vdf`: v41 with a table of names, v40 without.
+fn appinfo(apps: &[(u32, &[u32])], v41: bool) -> Vec<u8> {
+    let mut keys = v41.then(Vec::new);
+    let mut entries = Vec::new();
+    for &(app, categories) in apps {
+        let vdf = app_vdf(categories, &mut keys);
+        entries.extend(app.to_le_bytes());
+        entries.extend((60 + vdf.len() as u32).to_le_bytes());
+        entries.extend([0u8; 60]);
+        entries.extend(vdf);
+    }
+    entries.extend(0u32.to_le_bytes());
+    let magic: u32 = if v41 { 0x0756_4429 } else { 0x0756_4428 };
+    let mut file = [magic.to_le_bytes(), 1u32.to_le_bytes()].concat();
+    if v41 {
+        // The table of names comes last.
+        file.extend((16 + entries.len() as u64).to_le_bytes());
+    }
+    file.extend(entries);
+    if let Some(keys) = keys {
+        file.extend((keys.len() as u32).to_le_bytes());
+        file.extend(string_table(&keys));
+    }
+    file
+}
+
+/// A v42 shard: header, index, table of names and data.
+fn appinfo_shard(apps: &[(u32, &[u32])]) -> Vec<u8> {
+    let mut keys = Some(Vec::new());
+    let (mut index, mut data) = (Vec::new(), Vec::new());
+    for &(app, categories) in apps {
+        let vdf = app_vdf(categories, &mut keys);
+        // Four bytes of summary, which are skipped.
+        for n in [app, data.len() as u32, 20 + vdf.len() as u32, 4, 0] {
+            index.extend(n.to_le_bytes());
+        }
+        data.extend([0u8; 20]);
+        data.extend(vdf);
+    }
+    let keys = keys.unwrap_or_default();
+    let table = string_table(&keys);
+    let sizes = [apps.len(), index.len(), keys.len(), table.len(), data.len()].map(|n| n as u32);
+    let [count, index_size, strings, strings_size, data_size] = sizes;
+    let header = [0x0756_442A, 1, 0, 256, count, index_size, strings, strings_size, data_size, 0, 0];
+    header.into_iter().flat_map(u32::to_le_bytes).chain(index).chain(table).chain(data).collect()
+}
+
+#[test]
+fn steam_cache_tells_how_a_game_is_played() {
+    let apps: [(u32, &[u32]); 6] = [
+        (10, &[2]),
+        (20, &[1, 36]),
+        (30, &[2, 1, 38, 8]),
+        // Multiplayer at the same screen is not online; with no word of a screen it is.
+        (40, &[2, 1, 24]),
+        (50, &[1]),
+        (60, &[]),
+    ];
+    let info = |play, vac| steam::Info { play, vac };
+    let expected = HashMap::from([
+        (10, info(Some(Play::Single), false)),
+        (20, info(Some(Play::Online), false)),
+        (30, info(Some(Play::Both), true)),
+        (40, info(Some(Play::Single), false)),
+        (50, info(Some(Play::Online), false)),
+        (60, info(None, false)),
+    ]);
+    // 70 is not in the cache.
+    let wanted = HashSet::from([10, 20, 30, 40, 50, 60, 70]);
+
+    let t = Temp::new("appinfo");
+    for v41 in [false, true] {
+        t.file("appcache/appinfo.vdf", &appinfo(&apps, v41));
+        assert_eq!(steam::read(&t.0, &wanted), expected, "v41: {v41}");
+        assert_eq!(steam::read(&t.0, &HashSet::from([50])), HashMap::from([(50, expected[&50])]));
+    }
+
+    // Cut short, or of a version not known here: nothing is known, and nothing fails.
+    let whole = appinfo(&apps, true);
+    for cut in [0, 3, 8, 12, 16, 40, whole.len() / 2, whole.len() - 1] {
+        t.file("appcache/appinfo.vdf", &whole[..cut]);
+        assert!(steam::read(&t.0, &wanted).is_empty(), "cut at {cut}");
+    }
+    let old = appinfo(&apps, false);
+    t.file("appcache/appinfo.vdf", &old[..old.len() / 2]);
+    let some = steam::read(&t.0, &wanted);
+    assert!(some.len() < expected.len() && some.iter().all(|(app, info)| expected[app] == *info));
+    let mut newer = whole;
+    newer[0] = 0x2B;
+    t.file("appcache/appinfo.vdf", &newer);
+    assert!(steam::read(&t.0, &wanted).is_empty());
+    assert!(steam::read(&t.0.join("nowhere"), &wanted).is_empty());
+
+    // Since v42, each app is in the shard its id hashes to.
+    assert_eq!(steam::shard(1), 0xB7);
+    let t = Temp::new("appinfo-shards");
+    let mut shards: BTreeMap<u8, Vec<(u32, &[u32])>> = BTreeMap::new();
+    for app in apps {
+        shards.entry(steam::shard(app.0)).or_default().push(app);
+    }
+    let path = |shard: u8| format!("appcache/appinfo/appinfo_{shard:02x}.vdf");
+    for (&shard, apps) in &shards {
+        t.file(&path(shard), &appinfo_shard(apps));
+    }
+    assert_eq!(steam::read(&t.0, &wanted), expected);
+    // An empty file left in the old place does not hide them.
+    t.file("appcache/appinfo.vdf", b"");
+    assert_eq!(steam::read(&t.0, &wanted), expected);
+    let cut = appinfo_shard(&shards[&steam::shard(10)]);
+    t.file(&path(steam::shard(10)), &cut[..cut.len() - 1]);
+    assert!(steam::read(&t.0, &wanted).len() < expected.len());
+}
+
+#[test]
+fn risk_comes_from_anti_cheat_and_online_play() {
+    for (play, anti_cheat, expected) in [
+        (None, true, Risk::NotAdvised),
+        (Some(Play::Single), true, Risk::NotAdvised),
+        (Some(Play::Online), false, Risk::NotAdvised),
+        (Some(Play::Both), false, Risk::Careful),
+        (Some(Play::Single), false, Risk::Fine),
+        (None, false, Risk::Unknown),
+    ] {
+        assert_eq!(risk::risk(play, anti_cheat), expected, "{play:?}, anti-cheat: {anti_cheat}");
+    }
+
+    let t = Temp::new("risk");
+    exe(&t, "game.exe", 10);
+    let mut game = Game::inspect(Some("steam:7".into()), "No such game".into(), t.0.clone(), None, false).unwrap();
+    assert_eq!((game.risk(), game.needs_confirmation()), (Risk::Unknown, false));
+    // Only online asks for confirmation, with no anti-cheat at all.
+    game.set_steam(steam::Info { play: Some(Play::Online), vac: false });
+    assert_eq!((game.needs_confirmation(), game.anti_cheat), (true, false));
+    game.set_steam(steam::Info { play: Some(Play::Single), vac: true });
+    assert!(game.anti_cheat && game.needs_confirmation());
+    assert_eq!(game.anti_cheats, ["VAC"]);
+
+    // Looking at the folder again keeps what Steam said.
+    let mut state = AppState::new(t.0.join("config.toml"));
+    state.set_games(vec![game]);
+    state.refresh_game("steam:7");
+    assert_eq!((state.games[0].play, state.games[0].anti_cheat), (Some(Play::Single), true));
+    assert_eq!(state.games[0].anti_cheats, ["VAC"]);
+}
+
+#[test]
+fn anti_cheats_are_named_by_their_files_and_by_the_list() {
+    let t = Temp::new("anti-cheats");
+    exe(&t, "game.exe", 10);
+    t.file("bin/gameguard.des", b"");
+    // Elden Ring, by its Steam id.
+    let game = Game::inspect(Some("steam:1245620".into()), "Anything".into(), t.0.clone(), None, false).unwrap();
+    assert!(game.anti_cheat);
+    assert_eq!(game.anti_cheats, ["nProtect GameGuard", "Easy Anti-Cheat"]);
+
+    // Without an id, by the exact name, whatever the marks. An entry for a league is not the game.
+    assert_eq!(risk::listed(None, "COUNTER-STRIKE 2™"), ["VAC"]);
+    assert!(risk::listed(None, "Counter-Strike 2 (FACEIT)").is_empty());
+    // The list has no id under that name: CS2 has the one of Global Offensive.
+    assert_eq!(risk::listed(Some(730), "Counter-Strike 2"), ["VAC"]);
+    // Another id is another game, even under the same name.
+    assert!(risk::listed(Some(7), "Elden Ring").is_empty());
+}
+
+#[test]
+fn compat_guesses_only_until_the_game_is_seen() {
+    let t = Temp::new("likely");
+    let game = |name: &str, library: &str| {
+        exe(&t, &format!("{name}/game.exe"), 10);
+        t.file(&format!("{name}/{library}"), b"");
+        Game::inspect(Some(name.into()), name.into(), t.0.join(name), None, true).unwrap()
+    };
+    let mut state = AppState::new(t.0.join("config.toml"));
+    state.set_games(vec![
+        game("native", "Engine/Plugins/Streamline/nvngx_dlssg.dll"),
+        game("agility", "D3D12/D3D12Core.dll"),
+        game("optiscaler", "OptiScaler/D3D12_Optiscaler/D3D12Core.dll"),
+        game("standalone", "anr/nvngx_dlssg.dll"),
+    ]);
+    assert_eq!(state.compat("native"), Compat::Likely);
+    assert_eq!(state.compat("agility"), Compat::Likely);
+    // What ANR and OptiScaler bring says nothing of the game.
+    assert_eq!(state.compat("optiscaler"), Compat::Unknown);
+    assert_eq!(state.compat("standalone"), Compat::Unknown);
+    let native: Vec<bool> = state.games.iter().map(Game::native_frame_generation).collect();
+    assert_eq!(native, [true, false, false, false]);
+
+    assert!(state.set_api(7, &t.0.join("native/game.exe"), false));
+    assert_eq!(state.compat("native"), Compat::Switch(None));
+    assert!(state.set_api(8, &t.0.join("agility/game.exe"), true));
+    assert_eq!(state.compat("agility"), Compat::Works);
+}
+
+#[test]
+fn card_frame_generation_goes_by_the_chip() {
+    use gpu::FrameGeneration::{Multi, Single};
+    for (vendor, device, expected) in [
+        // RTX 4090 and 4050 laptop.
+        (gpu::NVIDIA, 0x2684, Some(Single)),
+        (gpu::NVIDIA, 0x28A1, Some(Single)),
+        // RTX 5090 and 5050 laptop.
+        (gpu::NVIDIA, 0x2B85, Some(Multi)),
+        (gpu::NVIDIA, 0x2D98, Some(Multi)),
+        // RTX 3070, and the RTX 3050 A made from an RTX 40 chip.
+        (gpu::NVIDIA, 0x2484, None),
+        (gpu::NVIDIA, 0x2822, None),
+        (gpu::AMD, 0x2684, None),
+    ] {
+        let card = Card { vendor, device, name: String::new(), driver: String::new() };
+        assert_eq!(card.frame_generation(), expected, "{vendor:#06x}:{device:#06x}");
+    }
 }

@@ -67,6 +67,21 @@ struct Settings {
 /// The driver's own frame generation. NVIDIA's header has no name for it; NVIDIA Profile Inspector does.
 const SMOOTH_MOTION: u32 = 0xB0D3_84C0;
 
+/// The frame generation settings of NVIDIA App's DLSS override, as `NvApiDriverSettings.h` names them:
+/// `NGX_DLSS_FG_OVERRIDE`, `NGX_DLSSG_MODE` and `NGX_DLSSG_MULTI_FRAME_COUNT`.
+const FG_OVERRIDE: u32 = 0x10E4_1E03;
+const FG_MODE: u32 = 0x1030_8298;
+const FG_COUNT: u32 = 0x104D_6667;
+/// `NGX_DLSSG_MODE_OFF`. Zero leaves it to the game.
+const FG_MODE_OFF: u32 = 1;
+
+/// Whether the driver changes a game's DLSS Frame Generation. `None` when its settings cannot be read. Only reads.
+pub fn driver_frame_generation(exe: Option<&Path>) -> Option<bool> {
+    let [latest, mode, count] = Settings::open()?.values(exe, [FG_OVERRIDE, FG_MODE, FG_COUNT])?;
+    let mode = mode.unwrap_or(0);
+    Some(mode != FG_MODE_OFF && (latest == Some(1) || mode > FG_MODE_OFF || count.is_some_and(|count| count > 0)))
+}
+
 impl Settings {
     fn open() -> Option<Settings> {
         // SAFETY: the signatures are the ones of `nvapi.h`, and the numbers the ones of `nvapi_interface.h`.
@@ -95,8 +110,9 @@ impl Settings {
         }
     }
 
-    /// The value a game gets, its own or the one for all games. `None` when nobody ever set it.
-    fn get(&self, exe: Option<&Path>, id: u32) -> Option<u32> {
+    /// The values a game gets for `ids`, its own or the ones for all games: `None` for what nobody ever set. `None`
+    /// as a whole when the settings do not load.
+    fn values<const N: usize>(&self, exe: Option<&Path>, ids: [u32; N]) -> Option<[Option<u32>; N]> {
         // SAFETY: as in `open`; the structures are plain numbers, for which zero is fine.
         unsafe {
             let mut session = null_mut();
@@ -104,16 +120,21 @@ impl Settings {
                 return None;
             }
             // A new session each time: it holds a copy of the settings.
-            let value = ((self.load)(session) == 0).then(|| self.read(session, exe, id)).flatten();
+            let values = ((self.load)(session) == 0)
+                .then(|| self.profile(session, exe))
+                .flatten()
+                .map(|profile| ids.map(|id| self.read(session, profile, id)));
             (self.destroy)(session);
-            value
+            values
         }
     }
 
+    /// The game's profile, or the one for all games.
+    ///
     /// # Safety
     /// The session must be a live one.
-    unsafe fn read(&self, session: Handle, exe: Option<&Path>, id: u32) -> Option<u32> {
-        // SAFETY: as in `get`.
+    unsafe fn profile(&self, session: Handle, exe: Option<&Path>) -> Option<Handle> {
+        // SAFETY: as in `values`.
         unsafe {
             let mut profile = null_mut();
             let known = exe.is_some_and(|exe| {
@@ -128,6 +149,15 @@ impl Settings {
             if !known && (self.base)(session, &mut profile) != 0 {
                 return None;
             }
+            Some(profile)
+        }
+    }
+
+    /// # Safety
+    /// The session must be a live one, and the profile one of its own.
+    unsafe fn read(&self, session: Handle, profile: Handle, id: u32) -> Option<u32> {
+        // SAFETY: as in `values`.
+        unsafe {
             let mut setting = Box::new(Setting { version: version::<Setting>(), ..zeroed() });
             ((self.get)(session, profile, id, &mut *setting) == 0).then_some(setting.current[0])
         }
@@ -152,7 +182,7 @@ impl Library for Nvidia {
     }
 
     fn clashes(&mut self, exe: Option<&Path>) -> Vec<&'static str> {
-        let on = self.settings.as_ref().is_some_and(|s| s.get(exe, SMOOTH_MOTION) == Some(1));
+        let on = self.settings.as_ref().is_some_and(|s| s.values(exe, [SMOOTH_MOTION]) == Some([Some(1)]));
         on.then_some("Smooth Motion").into_iter().collect()
     }
 }

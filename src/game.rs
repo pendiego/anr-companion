@@ -14,7 +14,9 @@ use crate::{
     compat, covers,
     gpu::{self, Card},
     ini::IniFile,
+    risk::{self, Risk},
     state::lower,
+    steam,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +52,14 @@ pub struct Game {
     /// The DLSS libraries it came with. Without one, ANR may have nothing to take the place of.
     pub dlss: Vec<PathBuf>,
     pub anti_cheat: bool,
+    /// The names of those anti-cheats, as far as they are known.
+    pub anti_cheats: Vec<String>,
+    /// How it is played, as Steam's cache tells.
+    pub play: Option<steam::Play>,
+    /// It ships a library that only a DirectX 12 game has.
+    pub likely_modern: bool,
+    /// It ships DLSS Frame Generation.
+    pub native_fg: bool,
     /// The graphics APIs in it, when its files tell.
     pub build: Option<compat::Build>,
     pub manual: bool,
@@ -94,7 +104,9 @@ struct Scan {
     /// The game's own DLSS libraries.
     dlss: Vec<PathBuf>,
     installs: Vec<PathBuf>,
-    anti_cheat: bool,
+    anti_cheats: Vec<&'static str>,
+    likely_modern: bool,
+    native_fg: bool,
 }
 
 fn scan(root: &Path, depth: usize) -> Scan {
@@ -103,9 +115,11 @@ fn scan(root: &Path, depth: usize) -> Scan {
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
         let path = entry.path();
         let Some(dir) = path.parent() else { return };
-        found.anti_cheat |= ["easyanticheat", "battleye", "beservice", "start_protected_game"]
-            .iter()
-            .any(|w| name.starts_with(w));
+        found.anti_cheats.extend(risk::of_file(&name, is_dir));
+        if !brought(path.strip_prefix(root).unwrap_or(&path)) {
+            found.native_fg |= name == "nvngx_dlssg.dll";
+            found.likely_modern |= name == "nvngx_dlssg.dll" || name == "d3d12core.dll";
+        }
         if is_dir {
             let ours = match name.as_str() {
                 "anr" => path.join("anr_standalone_install.json").is_file(),
@@ -132,6 +146,14 @@ fn scan(root: &Path, depth: usize) -> Scan {
         found.others.push((entry.metadata().map_or(0, |m| m.len()), path));
     });
     found
+}
+
+/// Whether a path below a game's folder is in what ANR or OptiScaler brought: their libraries say nothing of the game.
+fn brought(path: &Path) -> bool {
+    path.components().any(|c| {
+        let name = c.as_os_str().to_string_lossy().to_ascii_lowercase();
+        name == "anr" || name.contains("optiscaler")
+    })
 }
 
 /// A library that only a game with DLSS has, in lower case.
@@ -256,6 +278,16 @@ pub fn runs_dlss(modules: &[String]) -> bool {
     modules.iter().any(|m| is_dlss(&compat::file_name(m).to_ascii_lowercase()))
 }
 
+fn steam_id(id: &str) -> Option<u32> {
+    id.strip_prefix("steam:")?.parse().ok()
+}
+
+fn add(anti_cheats: &mut Vec<String>, name: &str) {
+    if !anti_cheats.iter().any(|known| known == name) {
+        anti_cheats.push(name.to_owned());
+    }
+}
+
 /// How a game the user added is known, by the folder of its `.exe`.
 pub fn manual_id(exe_dir: &Path) -> String {
     format!("path:{}", exe_dir.display())
@@ -282,8 +314,14 @@ impl Game {
         found.dlss.sort();
         let exe_dir = exe_dir.filter(|d| d.is_dir())
             .or_else(|| found.executable()?.parent().map(Path::to_owned))?;
+        let id = id.unwrap_or_else(|| manual_id(&exe_dir));
+        let mut anti_cheats = Vec::new();
+        let files = found.anti_cheats.iter().copied();
+        for anti_cheat in files.chain(risk::listed(steam_id(&id), &name)) {
+            add(&mut anti_cheats, anti_cheat);
+        }
         Some(Game {
-            id: id.unwrap_or_else(|| manual_id(&exe_dir)),
+            id,
             name,
             kind: install_kind(&exe_dir),
             build: compat::build(&exe_dir),
@@ -291,7 +329,11 @@ impl Game {
             exe_dir,
             installs: found.installs,
             dlss: found.dlss,
-            anti_cheat: found.anti_cheat,
+            anti_cheat: !anti_cheats.is_empty(),
+            anti_cheats,
+            play: None,
+            likely_modern: found.likely_modern,
+            native_fg: found.native_fg,
             manual,
             launch: Vec::new(),
             prefix: None,
@@ -322,6 +364,29 @@ impl Game {
         !self.dlss.is_empty()
     }
 
+    /// What Steam's cache says of it. VAC is an anti-cheat like any other.
+    pub fn set_steam(&mut self, info: steam::Info) {
+        self.play = info.play;
+        if info.vac {
+            add(&mut self.anti_cheats, "VAC");
+            self.anti_cheat = true;
+        }
+    }
+
+    pub fn risk(&self) -> Risk {
+        risk::risk(self.play, self.anti_cheat)
+    }
+
+    /// Whether installing here asks the user to accept the risk first.
+    pub fn needs_confirmation(&self) -> bool {
+        self.risk() == Risk::NotAdvised
+    }
+
+    /// Whether the game has DLSS Frame Generation of its own.
+    pub fn native_frame_generation(&self) -> bool {
+        self.native_fg
+    }
+
     pub fn layout(&self) -> Layout {
         Layout::of(&self.exe_dir, self.kind)
     }
@@ -338,6 +403,7 @@ pub fn discover(manual: &[(String, PathBuf, Option<PathBuf>)]) -> Vec<Game> {
         #[cfg(target_os = "linux")]
         elsewhere.extend(dirs::home_dir().map(|home| crate::platform::shortcuts(&steam, &home)).unwrap_or_default());
         let Ok(libraries) = steam.libraries() else { continue };
+        let first = games.len();
         for library in libraries.flatten() {
             for app in library.apps().flatten() {
                 let name = app.name.clone().unwrap_or_else(|| app.install_dir.clone());
@@ -355,6 +421,14 @@ pub fn discover(manual: &[(String, PathBuf, Option<PathBuf>)]) -> Vec<Game> {
                 let launch = vec![format!("steam://rungameid/{}", app.app_id)];
                 let cover = covers::of_steam(steam.path(), app.app_id);
                 games.extend(game.map(|game| Game { launch, cover, ..game }));
+            }
+        }
+        // Steam's cache is big: read once for all of this install's games.
+        let apps: HashSet<u32> = games[first..].iter().filter_map(|game| steam_id(&game.id)).collect();
+        let cache = steam::read(steam.path(), &apps);
+        for game in &mut games[first..] {
+            if let Some(&info) = steam_id(&game.id).and_then(|app| cache.get(&app)) {
+                game.set_steam(info);
             }
         }
     }

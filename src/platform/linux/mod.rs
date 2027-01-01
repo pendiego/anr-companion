@@ -24,6 +24,11 @@ pub use x11::{
     restore_foreground, take_focus,
 };
 
+/// NVIDIA App's DLSS override is a Windows thing: nothing to read here.
+pub fn driver_frame_generation(_: Option<&std::path::Path>) -> Option<bool> {
+    None
+}
+
 pub type WindowHandleRaw = u32;
 
 pub use super::APP_ID;

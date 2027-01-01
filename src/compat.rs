@@ -1,5 +1,6 @@
 //! Whether ANR can work in a game: it needs DirectX 12 or Vulkan, and in any other game it never even loads.
-//! Two sources: the files of a Unity game list its graphics APIs, and any running game shows the one in use.
+//! Two sources: the files of a Unity game list its graphics APIs, and any running game shows the one in use. Before
+//! either, the libraries a game ships with allow a guess.
 
 use std::{fs, path::Path};
 
@@ -18,6 +19,8 @@ pub enum Build {
 pub enum Compat {
     /// Nothing known until the game runs once.
     Unknown,
+    /// Never run nor read, but it ships what only a DirectX 12 game has.
+    Likely,
     Works,
     /// The game has to change its graphics API first, with this launch option when it is known to work.
     Switch(Option<&'static str>),

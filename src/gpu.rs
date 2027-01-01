@@ -4,6 +4,15 @@ pub const AMD: u32 = 0x1002;
 pub const NVIDIA: u32 = 0x10DE;
 pub const INTEL: u32 = 0x8086;
 
+/// The DLSS Frame Generation a card can run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameGeneration {
+    /// RTX 40: one generated frame per drawn one.
+    Single,
+    /// RTX 50: Multi Frame Generation.
+    Multi,
+}
+
 /// The card games run on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
@@ -33,6 +42,21 @@ impl Card {
             INTEL if ["HD Graphics", "Iris"].iter().any(|old| self.name.contains(old)) => {
                 Some("Intel Arc / Core Ultra")
             }
+            _ => None,
+        }
+    }
+
+    /// By the chip: Ada (`AD10x`) for RTX 40, Blackwell (`GB20x`) for RTX 50, laptops included. The ids are the ones
+    /// of the driver's list of supported cards and of `pci.ids`.
+    pub fn frame_generation(&self) -> Option<FrameGeneration> {
+        if self.vendor != NVIDIA {
+            return None;
+        }
+        match self.device {
+            // Sold as RTX 3050 A, on an Ada chip.
+            0x2822 | 0x28A3 | 0x28E3 => None,
+            0x2600..0x2900 => Some(FrameGeneration::Single),
+            0x2B80..0x3000 => Some(FrameGeneration::Multi),
             _ => None,
         }
     }

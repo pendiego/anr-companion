@@ -109,7 +109,7 @@ fn latest_log(dirs: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
 /// What keeps ANR from working in a game, and what to do about it.
 fn compat_problem(compat: Compat, installed: bool) -> Option<String> {
     Some(match compat {
-        Compat::Unknown | Compat::Works => return None,
+        Compat::Unknown | Compat::Likely | Compat::Works => return None,
         Compat::Switch(Some(option)) => t!("compat.option", option = option).into_owned(),
         Compat::Switch(None) => t!("compat.switch").into_owned(),
         Compat::Never if installed => format!("{} {}", t!("compat.never"), t!("compat.uninstall")),
@@ -490,7 +490,7 @@ impl Menu {
             Compat::Never => Some("compat.forced"),
             _ if game.anti_cheat => Some("game.anti_cheat_help"),
             Compat::Works if game.has_dlss() && fine => Some("compat.works"),
-            Compat::Unknown => Some("compat.unknown"),
+            Compat::Unknown | Compat::Likely => Some("compat.unknown"),
             _ => None,
         };
         let go = fine && !game.anti_cheat;

@@ -104,6 +104,8 @@ pub use capture::Capture;
 #[cfg(windows)]
 pub use driver::Driver;
 #[cfg(windows)]
+pub use nvidia::driver_frame_generation;
+#[cfg(windows)]
 pub use windows_impl::*;
 
 #[cfg(target_os = "linux")]

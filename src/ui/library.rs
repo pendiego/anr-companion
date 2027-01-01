@@ -75,7 +75,7 @@ impl Standing {
                 Compat::Never | Compat::Switch(_) => Self::Incompatible,
                 _ if !game.has_dlss() && !game.manual => Self::NoDlss,
                 _ if game.anti_cheat => Self::AntiCheat,
-                Compat::Unknown => Self::Unverified,
+                Compat::Unknown | Compat::Likely => Self::Unverified,
                 Compat::Works => Self::Without,
             }
         }

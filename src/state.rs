@@ -20,6 +20,7 @@ use crate::{
     install::{Package, Plan},
     report,
     selfupdate::SelfUpdate,
+    steam,
     telemetry::{self, Metrics, Monitor},
     updater::{Latest, Updating},
     wine,
@@ -276,8 +277,10 @@ impl AppState {
         let g = &self.games[old];
         let fresh =
             Game::inspect(Some(g.id.clone()), g.name.clone(), g.root.clone(), Some(g.exe_dir.clone()), g.manual);
-        if let Some(fresh) = fresh {
-            let Game { launch, prefix, cover, .. } = self.games[old].clone();
+        if let Some(mut fresh) = fresh {
+            let Game { launch, prefix, cover, play, anti_cheats, .. } = self.games[old].clone();
+            // Steam's cache is not read again for one game.
+            fresh.set_steam(steam::Info { play, vac: anti_cheats.iter().any(|name| name == "VAC") });
             self.games[old] = Game { launch, prefix, cover, ..fresh };
         }
         if self.current.as_ref().is_some_and(|c| c.0 == id) {
@@ -577,7 +580,12 @@ impl AppState {
 
     pub fn compat(&self, id: &str) -> Compat {
         let seen = self.config.games.get(id).and_then(|g| g.modern_api);
-        compat::judge(self.game(id).and_then(|g| g.build), seen)
+        let game = self.game(id);
+        // A guess only stands in for knowing nothing.
+        match compat::judge(game.and_then(|g| g.build), seen) {
+            Compat::Unknown if game.is_some_and(|g| g.likely_modern) => Compat::Likely,
+            compat => compat,
+        }
     }
 
     /// The game whose graphics API this process shows. Leaves alone what has an anti-cheat, unless ANR is there.
@@ -714,7 +722,7 @@ impl AppState {
                 Compat::Never => true,
                 // What it did last time says nothing about now.
                 Compat::Switch(_) => self.api_now == Some(false),
-                Compat::Works | Compat::Unknown => false,
+                Compat::Works | Compat::Likely | Compat::Unknown => false,
             });
         if metrics.silent {
             let why = self.silence();
