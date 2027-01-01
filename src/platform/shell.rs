@@ -1,5 +1,7 @@
 //! Global hotkeys and the tray icon, the same on both systems.
 
+#[cfg(windows)]
+use std::sync::LazyLock;
 use std::{str::FromStr, sync::mpsc, time::Instant};
 
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
@@ -8,7 +10,7 @@ use tray_icon::{
     menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
 
-use super::{Action, Failed, Instance, ShellEvent, TrayLabels, stays};
+use super::{Action, Failed, Instance, ShellEvent, TrayLabels, menu_text, stays};
 
 enum Raw {
     Hotkey(u32),
@@ -26,12 +28,101 @@ pub struct Shell {
     wanted: Vec<(Action, String)>,
     registered: Vec<(Action, HotKey)>,
     failed: Failed,
-    tray: Option<(TrayIcon, MenuItem, CheckMenuItem, MenuItem)>,
+    tray: Option<Tray>,
+    /// What the menu has to say; it waits while the menu is open.
+    next: (TrayLabels, bool),
     events: mpsc::Receiver<Raw>,
     #[cfg(target_os = "linux")]
     portal: Option<super::Portal>,
     /// When the menu key last did something.
     menu_pressed: Option<Instant>,
+}
+
+struct Tray {
+    /// Held so the icon stays.
+    _icon: TrayIcon,
+    menu: Menu,
+    /// The running game's line and the one under it: in the menu only while there is a game.
+    game: MenuItem,
+    line: PredefinedMenuItem,
+    open: MenuItem,
+    settings: MenuItem,
+    overlay: CheckMenuItem,
+    quit: MenuItem,
+    /// What the menu says now.
+    shown: Option<TrayLabels>,
+}
+
+impl Tray {
+    fn write(&mut self, labels: &TrayLabels) {
+        // The Linux tray has no column for keys.
+        let key = |key| if cfg!(windows) { key } else { "" };
+        self.open.set_text(menu_text(&labels.open, key(&labels.open_key)));
+        self.settings.set_text(menu_text(&labels.settings, ""));
+        self.overlay.set_text(menu_text(&labels.overlay, key(&labels.overlay_key)));
+        self.quit.set_text(menu_text(&labels.quit, ""));
+        let listed = self.shown.as_ref().is_some_and(|shown| shown.game.is_some());
+        if let Some(game) = &labels.game {
+            self.game.set_text(menu_text(game, ""));
+            if !listed && let Err(error) = self.menu.prepend_items(&[&self.game, &self.line]) {
+                log::warn!("tray menu: {error}");
+            }
+        } else if listed && let Err(error) = self.menu.remove(&self.game).and_then(|()| self.menu.remove(&self.line)) {
+            log::warn!("tray menu: {error}");
+        }
+        self.shown = Some(labels.clone());
+    }
+}
+
+/// The tray menu follows the system's light or dark theme, as the taskbar does. Windows has no public way to ask for
+/// that: these are numbered functions of `uxtheme.dll` (see ysc3839/win32-darkmode, which `muda` also follows).
+#[cfg(windows)]
+fn follow_theme() {
+    use windows::core::{PCSTR, w};
+
+    use super::driver::{function, library};
+
+    static FLUSH: LazyLock<Option<unsafe extern "system" fn()>> = LazyLock::new(|| {
+        // Before 1809 (build 17763) these numbers are other functions.
+        let build: u32 = sysinfo::System::kernel_version().ok()?.parse().ok()?;
+        if build < 17763 {
+            return None;
+        }
+        let uxtheme = library(w!("uxtheme.dll"))?;
+        // SAFETY: 135 takes one integer, `true` in 1809 and "allow dark" from 1903: 1 both times. 136 takes nothing.
+        unsafe {
+            let allow: unsafe extern "system" fn(i32) -> i32 = function(uxtheme, PCSTR(135 as _))?;
+            allow(1);
+            function(uxtheme, PCSTR(136 as _))
+        }
+    });
+    // The theme may have changed since the menu was last open.
+    if let Some(flush) = *FLUSH {
+        // SAFETY: as above.
+        unsafe { flush() }
+    }
+}
+
+#[cfg(not(windows))]
+fn follow_theme() {}
+
+/// Whether a menu of this thread is open. Windows runs it in a loop of its own, where our timers may still run.
+#[cfg(windows)]
+fn menu_open() -> bool {
+    use windows::Win32::{
+        System::Threading::GetCurrentThreadId,
+        UI::WindowsAndMessaging::{GUI_INMENUMODE, GUITHREADINFO, GetGUIThreadInfo},
+    };
+
+    let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    // SAFETY: `info` is sized as the call asks.
+    unsafe { GetGUIThreadInfo(GetCurrentThreadId(), &mut info) }.is_ok() && info.flags.contains(GUI_INMENUMODE)
+}
+
+/// The Linux tray's menu is drawn by the desktop, which takes changes as they come.
+#[cfg(not(windows))]
+fn menu_open() -> bool {
+    false
 }
 
 fn icon() -> Option<Icon> {
@@ -69,20 +160,30 @@ impl Shell {
             })
         };
         TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+            // A click arrives before its menu opens.
+            if matches!(e, TrayIconEvent::Click { .. }) {
+                follow_theme();
+            }
             if opens(&e) {
                 let _ = send.send(Raw::TrayOpen);
             }
         }));
 
-        let open = MenuItem::with_id("open", &labels.open, true, None);
-        let overlay = CheckMenuItem::with_id("overlay", &labels.overlay, true, true, None);
-        let quit = MenuItem::with_id("quit", &labels.quit, true, None);
+        follow_theme();
+        // Their words come from `write`.
+        let game = MenuItem::with_id("game", "", false, None);
+        let line = PredefinedMenuItem::separator();
+        let open = MenuItem::with_id("open", "", true, None);
+        let settings = MenuItem::with_id("settings", "", true, None);
+        let overlay = CheckMenuItem::with_id("overlay", "", true, true, None);
+        let quit = MenuItem::with_id("quit", "", true, None);
         let menu = Menu::new();
         let tray = menu
-            .append_items(&[&open, &overlay, &PredefinedMenuItem::separator(), &quit])
+            .append_items(&[&open, &settings, &overlay, &PredefinedMenuItem::separator(), &quit])
             .map_err(|e| e.to_string())
             .and_then(|()| {
-                let mut builder = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip(&labels.tooltip);
+                let builder = TrayIconBuilder::new().with_menu(Box::new(menu.clone()));
+                let mut builder = builder.with_tooltip(&labels.tooltip);
                 if let Some(icon) = icon() {
                     builder = builder.with_icon(icon);
                 }
@@ -90,7 +191,11 @@ impl Shell {
             })
             .map_err(|e| log::warn!("tray icon: {e}"))
             .ok()
-            .map(|tray| (tray, open, overlay, quit));
+            .map(|_icon| {
+                let mut tray = Tray { _icon, menu, game, line, open, settings, overlay, quit, shown: None };
+                tray.write(labels);
+                tray
+            });
         Shell {
             instance,
             manager: GlobalHotKeyManager::new().map_err(|e| log::warn!("hotkeys: {e}")).ok(),
@@ -98,6 +203,7 @@ impl Shell {
             registered: Vec::new(),
             failed: Failed::new(),
             tray,
+            next: (labels.clone(), true),
             events,
             #[cfg(target_os = "linux")]
             portal,
@@ -148,20 +254,29 @@ impl Shell {
     }
 
     pub fn set_tray(&mut self, labels: &TrayLabels, overlay_on: bool) {
-        if let Some((_, open, overlay, quit)) = &self.tray {
-            if open.text() != labels.open {
-                open.set_text(&labels.open);
-                overlay.set_text(&labels.overlay);
-                quit.set_text(&labels.quit);
-            }
-            // The system toggles the mark on click; keep it showing the truth.
-            if overlay.is_checked() != overlay_on {
-                overlay.set_checked(overlay_on);
-            }
+        self.next = (labels.clone(), overlay_on);
+        self.draw_menu();
+    }
+
+    /// Never while the menu is open: its lines would move under the pointer.
+    fn draw_menu(&mut self) {
+        let Some(tray) = &mut self.tray else { return };
+        if menu_open() {
+            return;
+        }
+        let (labels, overlay_on) = &self.next;
+        if tray.shown.as_ref() != Some(labels) {
+            tray.write(labels);
+        }
+        // The system toggles the mark on click; keep it showing the truth.
+        if tray.overlay.is_checked() != *overlay_on {
+            tray.overlay.set_checked(*overlay_on);
         }
     }
 
     pub fn events(&mut self) -> Vec<ShellEvent> {
+        // What waited for the menu to close.
+        self.draw_menu();
         let mut out = Vec::new();
         for raw in self.events.try_iter() {
             let event = match raw {
@@ -171,8 +286,10 @@ impl Shell {
                 }),
                 Raw::Menu(id) => match id.as_str() {
                     "open" => Some(ShellEvent::Open),
+                    "settings" => Some(ShellEvent::Settings),
                     "overlay" => Some(ShellEvent::ToggleHud),
-                    _ => Some(ShellEvent::Quit),
+                    "quit" => Some(ShellEvent::Quit),
+                    _ => None,
                 },
                 Raw::TrayOpen => Some(ShellEvent::Open),
                 // Ignored while no key is wanted: the desktop keeps the old one bound.

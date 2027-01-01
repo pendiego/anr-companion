@@ -2603,3 +2603,12 @@ fn the_menu_key_is_not_released_when_the_focus_moves() {
     assert!(!stays(Action::OpenMenu, &playing, &wanted(&changed, true, false)));
     assert!(!stays(Action::OpenMenu, &playing, &wanted(&changed, true, true)));
 }
+
+#[test]
+fn the_tray_menu_shows_the_key_beside_the_line_and_keeps_an_ampersand() {
+    use anr_companion::platform::menu_text;
+    assert_eq!(menu_text("Open ANR Companion", "Ctrl+F11"), "Open ANR Companion\tCtrl+F11");
+    // No key chosen: nothing on the right.
+    assert_eq!(menu_text("Show overlay", ""), "Show overlay");
+    assert_eq!(menu_text("Ratchet & Clank · ANR active", ""), "Ratchet && Clank · ANR active");
+}

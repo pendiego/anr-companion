@@ -20,7 +20,7 @@ use anr_companion::{
     state::AppState,
     theme,
     ui::{
-        Menu,
+        Menu, Page,
         hud::{self, Tip},
     },
     updater::{self, Latest},
@@ -52,6 +52,8 @@ struct MenuWindow {
     over_game: bool,
     /// Over a game: whether it was itself in front already.
     shown: bool,
+    /// The page asked for while the window was still opening.
+    go: Option<Page>,
     generation: u64,
 }
 
@@ -128,12 +130,21 @@ struct Controller {
     quitting: bool,
 }
 
-fn tray_labels() -> TrayLabels {
+fn tray_labels(state: &AppState) -> TrayLabels {
+    let game = state.current.as_ref().and_then(|current| state.game(&current.0)).map(|game| {
+        // The same test as in the panel over the game (ui/quick.rs).
+        let active = state.metrics.has_data() && state.metrics.warning.is_none();
+        format!("{} · {}", game.name, t!(if active { "quick.active" } else { "quick.inactive" }))
+    });
     TrayLabels {
+        game,
         open: t!("tray.open").into_owned(),
+        settings: t!("nav.preferences").into_owned(),
         overlay: t!("tray.overlay").into_owned(),
         quit: t!("tray.quit").into_owned(),
         tooltip: t!("app.name").into_owned(),
+        open_key: state.config.shortcuts.open_menu.clone(),
+        overlay_key: state.config.shortcuts.toggle_hud.clone(),
     }
 }
 
@@ -201,7 +212,8 @@ impl Controller {
             {
                 return;
             }
-            self.close_menu(true, cx);
+            // The whole window takes the keyboard next: the game does not get it back on the way.
+            self.close_menu(over_game, cx);
         }
         // The list says what is running, even in the background.
         self.scanned = None;
@@ -261,7 +273,7 @@ impl Controller {
         });
         self.generation += 1;
         let (me, generation) = (self.me.clone(), self.generation);
-        self.menu = Some(MenuWindow { handle: None, over_game, shown: false, generation });
+        self.menu = Some(MenuWindow { handle: None, over_game, shown: false, go: None, generation });
         cx.spawn(async move |cx| {
             let opened = opened.await;
             cx.update(|cx| {
@@ -278,6 +290,7 @@ impl Controller {
                                 platform::take_focus(window);
                             }
                         });
+                        me.turn_page(cx);
                     }
                     // Closed before it appeared.
                     (Ok(handle), None) => {
@@ -293,6 +306,18 @@ impl Controller {
             });
         })
         .detach();
+    }
+
+    /// Takes the menu window to the page asked for, once there is a window.
+    fn turn_page(&mut self, cx: &mut App) {
+        let Some(menu) = &mut self.menu else { return };
+        let Some(handle) = menu.handle else { return };
+        let Some(page) = menu.go.take() else { return };
+        let _ = handle.update(cx, |root, _, cx| {
+            if let Ok(view) = root.view().clone().downcast::<Menu>() {
+                view.update(cx, |menu, cx| menu.go(page, cx));
+            }
+        });
     }
 
     /// Where something of this size goes on the game's screen.
@@ -429,6 +454,13 @@ impl Controller {
                 }
             }
             ShellEvent::Open => self.open_menu(false, cx),
+            ShellEvent::Settings => {
+                self.open_menu(false, cx);
+                if let Some(menu) = &mut self.menu {
+                    menu.go = Some(Page::Preferences);
+                }
+                self.turn_page(cx);
+            }
             ShellEvent::Quit => self.quitting = true,
         }
     }
@@ -535,7 +567,7 @@ impl Controller {
     fn sync(&mut self, cx: &mut App) {
         let state = self.state.read(cx);
         let failed = self.shell.register(platform::wanted(&state.config.shortcuts, state.focused, state.capturing));
-        self.shell.set_tray(&tray_labels(), !state.config.hud.hidden);
+        self.shell.set_tray(&tray_labels(state), !state.config.hud.hidden);
         let autostart = state.config.start_with_windows;
         if failed != state.hotkey_failed {
             self.state.update(cx, |state, cx| {
@@ -720,7 +752,7 @@ fn main() {
                 state.card = card;
                 state
             });
-            let shell = Shell::new(instance, &tray_labels());
+            let shell = Shell::new(instance, &tray_labels(state.read(cx)));
             let controller = Rc::new(RefCell::new(Controller {
                 state: state.clone(),
                 shell,

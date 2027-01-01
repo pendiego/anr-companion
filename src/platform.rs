@@ -12,6 +12,8 @@ pub enum ShellEvent {
     OpenMenu,
     /// Tray "open", tray double click or a second instance.
     Open,
+    /// Tray "settings".
+    Settings,
     Quit,
 }
 
@@ -84,11 +86,26 @@ pub fn menu_area(game: Bounds<Pixels>, monitor: Bounds<Pixels>) -> (Bounds<Pixel
     if fits || game == monitor { (game, true) } else { (monitor, false) }
 }
 
+/// What the tray icon and its menu say.
+#[derive(Clone, PartialEq)]
 pub struct TrayLabels {
+    /// The running game and whether ANR works in it; none without one.
+    pub game: Option<String>,
     pub open: String,
+    pub settings: String,
     pub overlay: String,
     pub quit: String,
     pub tooltip: String,
+    /// The keys written beside "open" and "overlay".
+    pub open_key: String,
+    pub overlay_key: String,
+}
+
+/// One line of a menu. `&` would underline the next letter; what comes after a tab goes to the right on Windows, as
+/// words only: nothing listens to that key.
+pub fn menu_text(text: &str, key: &str) -> String {
+    let text = text.replace('&', "&&");
+    if key.is_empty() { text } else { format!("{text}\t{key}") }
 }
 
 pub type Failed = HashSet<Action>;
