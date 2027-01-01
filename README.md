@@ -21,8 +21,6 @@
   <a href="https://github.com/pendiego/anr-companion/issues/new">Report a problem</a>
 </p>
 
-![The Witcher 3 with the overlay showing 150 FPS, 2X frame generation and 1.9 ms ANR cost](docs/overlay.webp)
-
 ![Game library with covers: The Witcher 3 ready to play with ANR, others marked Use caution, Not recommended or No DLSS](docs/games.webp)
 
 > [!IMPORTANT]
@@ -48,13 +46,11 @@ You need a game with DirectX 12 or Vulkan, and one of these cards or newer: GeFo
 3. Select **Install ANR** and choose a version.
 4. Turn on the features you want and select **Play**.
 
-To see the overlay, set the game to **Borderless Window** or **Windowed**.
+## In the game
 
-## Linux (experimental)
+The overlay shows your FPS and what ANR costs while you play. Set the game to **Borderless Window** or **Windowed** to see it.
 
-For Proton and Wine games. So far it ran only on a virtual X11 screen, without a graphics card. See [how to install it and its limits](docs/guide.md#linux-experimental).
-
-## Shortcuts
+![The Witcher 3 with the overlay showing 150 FPS, 2X frame generation and 1.9 ms ANR cost](docs/overlay.webp)
 
 | Shortcut | Action |
 | --- | --- |
@@ -64,6 +60,10 @@ For Proton and Wine games. So far it ran only on a virtual X11 screen, without a
 | <kbd>F7</kbd> | Capture frames |
 
 On Windows, an [Xbox or PlayStation controller](docs/guide.md#use-a-controller) also opens and navigates the menu.
+
+## Linux (experimental)
+
+For Proton and Wine games. So far it ran only on a virtual X11 screen, without a graphics card. See [how to install it and its limits](docs/guide.md#linux-experimental).
 
 ## Privacy and safety
 
