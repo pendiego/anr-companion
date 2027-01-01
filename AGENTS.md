@@ -73,7 +73,7 @@ IMAGE=linux dev/run.sh dev/e2e.sh
 - Take the shortest change that solves the problem. No dependency for what a few lines can do.
 - Comments are short sentences in plain English that give the reason, not a description of the code. `ponytail:` marks a deliberate shortcut, with its limit and the way out.
 - Test what a user would notice, not how the code is written.
-- Behaviour a user can see also changes `README.md`. `docs/overlay.webp` is the screen `en-1200-overlay.png`, and `docs/games.webp` is `en-library-1200.png`.
+- Behaviour a user can see also changes `README.md`. `docs/overlay.webp` is a cropped in-game screenshot from The Witcher 3, and `docs/games.webp` is `en-library-1200.png`.
 
 ## Git and releases
 

@@ -1179,8 +1179,8 @@ onboarding.games:
   en: "From your library to the game"
   pt-BR: "Da biblioteca para o jogo"
 onboarding.games_body:
-  en: "The app checks whether each game works with ANR.\nUse it only in single-player or offline games."
-  pt-BR: "O app verifica se cada jogo funciona com o ANR.\nUse apenas em jogos single-player ou offline."
+  en: "The app shows whether ANR should work and if there’s a risk of a ban.\nUse ANR only in single-player or offline games."
+  pt-BR: "O app mostra se o ANR deve funcionar e se há risco de banimento.\nUse apenas em jogos single-player ou offline."
 onboarding.pick:
   en: "1. Pick the game"
   pt-BR: "1. Escolha o jogo"
@@ -1212,8 +1212,8 @@ onboarding.overlay:
   en: "See the result in the game"
   pt-BR: "Veja o resultado no jogo"
 onboarding.overlay_body:
-  en: "Press %{toggle} here to try it. %{menu} opens this menu over the game.\nRun the game in borderless window so the overlay shows."
-  pt-BR: "Aperte %{toggle} aqui para experimentar. %{menu} abre este menu sobre o jogo.\nUse o jogo em janela sem borda para o overlay aparecer."
+  en: "Press %{toggle} here to try it. %{menu} opens a side panel in the game.\nUse windowed or borderless windowed mode to see the overlay."
+  pt-BR: "Aperte %{toggle} aqui para experimentar. %{menu} abre um painel na lateral do jogo.\nUse o jogo em janela ou janela sem bordas para o overlay aparecer."
 quick.active:
   en: "ANR active"
   pt-BR: "ANR ativo"

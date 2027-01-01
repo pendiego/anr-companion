@@ -97,9 +97,11 @@ It needs X11 or Xwayland, and works on a Steam Deck in Desktop Mode only.
 
 ## Overlay
 
-Select **Borderless Window** or windowed mode in the game's display settings: over exclusive fullscreen the overlay
-cannot appear. With the game in a window, the overlay and the menu stay on it and follow it. In a window smaller than
-880 × 600, the menu opens over the whole screen.
+Choose **Borderless Window** or **Windowed** in the game’s display settings to see the overlay.
+In exclusive fullscreen, opening the menu may minimize the game. Choose **Borderless Window** to avoid this.
+
+The overlay follows the game window as you move or resize it. The menu opens over the game window and closes
+when you switch to another app. If the window is smaller than 880 × 600, the menu opens over the whole screen.
 
 | Shortcut | Action |
 | --- | --- |
@@ -108,11 +110,14 @@ cannot appear. With the game in a window, the overlay and the menu stay on it an
 | <kbd>F6</kbd> | Start or stop a recording. |
 | <kbd>F7</kbd> | Capture frames. |
 
-The menu over the game starts as a panel at the side. **All settings** opens the rest.
+The in-game menu opens as a side panel. Select **All settings** for the full menu.
 
-Change the keys in **Shortcuts**, and the look, position, size, and metrics in **Overlay**. There are three looks: **Minimal** shows FPS or, when FPS is unavailable, ANR cost in milliseconds. **Pill** adds the multiplier, 1% low and ANR cost. **Card** has everything. If your selection would leave the pill or card empty, it shows the same number as Minimal. **Hidden** stays until you change it or press the key.
+Change the keys in **Shortcuts**. In **Overlay**, choose the position, size, metrics and style.
+**Minimal** shows FPS or, if unavailable, ANR cost in milliseconds. **Pill** adds the multiplier, 1% low and ANR cost.
+**Card** shows all the metrics. If your selection leaves the pill or card empty, it shows the same number as Minimal.
+**Hidden** hides the overlay until you change the style or press the overlay key.
 
-![Overlay preview with sample FPS, frame generation multiplier, and ANR cost in the upper-right corner](docs/overlay.webp)
+![The Witcher 3 at sunset with the overlay in the upper right showing 150 FPS, 75 real FPS, 2X frame generation and 1.9 ms ANR cost](docs/overlay.webp)
 
 The numbers come from ANR's logs. The FPS with frame generation is calculated: the real FPS times the multiplier. With frame generation alone, as in ANR 1.0, ANR reports the FPS only every 10 seconds.
 
