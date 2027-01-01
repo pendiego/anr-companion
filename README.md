@@ -23,7 +23,7 @@
 
 ![The Witcher 3 with the overlay showing 150 FPS, 2X frame generation and 1.9 ms ANR cost](docs/overlay.webp)
 
-![Game library with a cover and button per game](docs/games.webp)
+![Game library with covers: The Witcher 3 ready to play with ANR, others marked Use caution, Not recommended or No DLSS](docs/games.webp)
 
 > [!IMPORTANT]
 > Use ANR Companion only with single-player or offline games.<br>
