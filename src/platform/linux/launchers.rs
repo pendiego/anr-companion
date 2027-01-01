@@ -19,6 +19,8 @@ pub const STEAM: &str = "com.valvesoftware.Steam";
 const HEROIC: &str = "com.heroicgameslauncher.hgl";
 const LUTRIS: &str = "net.lutris.Lutris";
 const BOTTLES: &str = "com.usebottles.bottles";
+/// Folders where many programs lie side by side: none is one game.
+const SHARED: [&str; 5] = ["drive_c", "games", "downloads", "program files", "program files (x86)"];
 
 /// Where one launcher keeps its files. `app` is its Flatpak's name, when it is one.
 struct Place<'a> {
@@ -43,11 +45,14 @@ impl Place<'_> {
         launch: Vec<String>,
         cover: Option<PathBuf>,
     ) -> Option<Game> {
-        // Processes show resolved paths.
-        let root = fs::canonicalize(root).ok()?;
-        // A program straight in the home folder or on `C:` would make all of it one game.
+        let shared = |folder: &Path| {
+            folder.file_name().is_some_and(|name| SHARED.iter().any(|shared| name.eq_ignore_ascii_case(shared)))
+        };
+        // Processes show resolved paths. A shared folder may be a link to one with another name.
+        let (given, root) = (root, fs::canonicalize(root).ok()?);
+        // A program straight in the home folder or a shared one would make all of it one game.
         let home = fs::canonicalize(self.home).ok()?;
-        if home.starts_with(&root) || root.ends_with("drive_c") {
+        if home.starts_with(&root) || shared(given) || shared(&root) {
             return None;
         }
         let mut game = Game::inspect(None, name.to_owned(), root, None, false)?;
@@ -56,12 +61,17 @@ impl Place<'_> {
     }
 }
 
-/// The game's whole folder, from its `.exe`: Unreal keeps the real one three folders down.
+/// The game's whole folder, from its `.exe`: Unreal keeps the real one two folders down, or three with its engine
+/// beside the game.
 fn root_of(exe: &Path) -> Option<&Path> {
     let windows = exe.extension().is_some_and(|end| end.eq_ignore_ascii_case("exe"));
     let folder = exe.parent().filter(|_| windows && !is_helper(exe))?;
     let unreal = ["Binaries/Win64", "Binaries/WinGDK"].iter().any(|end| folder.ends_with(end));
-    if unreal { folder.ancestors().nth(3) } else { Some(folder) }
+    if !unreal {
+        return Some(folder);
+    }
+    let outer = folder.ancestors().nth(3).filter(|outer| outer.join("Engine").is_dir());
+    outer.or_else(|| folder.ancestors().nth(2))
 }
 
 /// What does not exist or cannot be read is `Null`, and everything in it too.

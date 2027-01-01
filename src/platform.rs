@@ -71,6 +71,7 @@ mod windows_impl {
         ffi::{OsString, c_void},
         os::windows::ffi::OsStringExt as _,
         path::PathBuf,
+        sync::atomic::{AtomicU32, Ordering},
         time::Duration,
     };
 
@@ -262,16 +263,29 @@ mod windows_impl {
         paths
     }
 
+    /// The process of the game last given the keyboard back: a pressed key is only for it. By process, because a game
+    /// may put another window in the place of its first.
+    static GAME: AtomicU32 = AtomicU32::new(0);
+
     pub fn restore_foreground(window: WindowHandleRaw) {
-        // SAFETY: an invalid handle is rejected by the call.
-        let _ = unsafe { SetForegroundWindow(hwnd(window)) };
+        let mut pid = 0;
+        // SAFETY: an invalid handle is rejected by both calls, and leaves `pid` at 0.
+        unsafe {
+            GetWindowThreadProcessId(hwnd(window), Some(&mut pid));
+            let _ = SetForegroundWindow(hwnd(window));
+        }
+        GAME.store(pid, Ordering::Relaxed);
     }
 
-    /// Presses a key for the game that just got the keyboard back. Held like a finger would: ANR looks at the keyboard
-    /// once a frame.
+    /// Presses a key for the game that just got the keyboard back, unless something else is in front by then. Held like
+    /// a finger would: ANR looks at the keyboard once a frame.
     pub fn press(key: u16) {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
+            if foreground().is_none_or(|(_, pid)| pid != GAME.load(Ordering::Relaxed)) {
+                log::warn!("key not pressed: the game is not in front");
+                return;
+            }
             for flags in [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP] {
                 // SAFETY: the structure is the keyboard's, as its type says, and its size is given.
                 unsafe {

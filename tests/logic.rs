@@ -1401,6 +1401,7 @@ fn games_of_other_launchers_come_with_their_prefix_and_how_to_start() {
     program("Games/Heroic/Pack/pack.exe");
     program("Games/Heroic/Witch/witch.exe");
     program("Games/Own/Own/Binaries/Win64/Own-Win64-Shipping.exe");
+    program("Games/Own/Engine/Binaries/Win64/CrashReportClient.exe");
     config(".config/heroic/legendaryConfig/legendary/installed.json", r#"{
         "Quail": {"app_name": "Quail", "title": "Quail Quest", "install_path": "/HOME/Games/Heroic/Quail", "is_dlc": false},
         "Pack": {"app_name": "Pack", "title": "A pack", "install_path": "/HOME/Games/Heroic/Pack", "is_dlc": true}}"#);
@@ -1508,6 +1509,37 @@ fn games_of_other_launchers_come_with_their_prefix_and_how_to_start() {
     state.refresh_game(&before);
     let game = state.game(&before).unwrap();
     assert!(!game.launch.is_empty() && game.prefix.is_some() && game.cover.is_some());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_in_a_shared_folder_does_not_make_the_folder_a_game() {
+    use anr_companion::platform;
+    let t = Temp::new("shared-folders");
+    let home = t.0.join("home");
+    let lutris = |name: &str, path: &str| {
+        exe(&t, &format!("home/{path}"), 10);
+        let text = format!("game:\n  exe: '{}'\ngame_slug: {name}\n", home.join(path).display());
+        t.file(&format!("home/.config/lutris/games/{name}-1700000000.yml"), text.as_bytes());
+    };
+    lutris("in-games", "Games/a.exe");
+    lutris("in-downloads", "Downloads/b.exe");
+    lutris("in-program-files", "pfx/drive_c/Program Files/c.exe");
+    lutris("in-program-files-x86", "pfx/drive_c/Program Files (x86)/d.exe");
+    lutris("unreal-in-games", "Games/Binaries/Win64/e.exe");
+    // An Unreal game without its engine's folder: the folder above it is not part of it.
+    lutris("plain", "Games/Plain/Binaries/Win64/Plain-Win64-Shipping.exe");
+    lutris("spare", "Stuff/Spare/Binaries/WinGDK/Spare-WinGDK-Shipping.exe");
+    // The shared folder may live elsewhere, under any name.
+    exe(&t, "disk/f.exe", 10);
+    std::os::unix::fs::symlink(t.0.join("disk"), home.join("games")).unwrap();
+    let text = format!("game:\n  exe: '{}'\n", home.join("games/f.exe").display());
+    t.file("home/.config/lutris/games/linked-1700000000.yml", text.as_bytes());
+
+    let games = platform::games_of(&home, &home.join(".config"), &home.join(".local/share"));
+    let mut found: Vec<_> = games.iter().map(|g| (g.name.as_str(), g.root.clone())).collect();
+    found.sort();
+    assert_eq!(found, [("Plain", home.join("Games/Plain")), ("Spare", home.join("Stuff/Spare"))]);
 }
 
 #[cfg(target_os = "linux")]
@@ -1788,4 +1820,46 @@ fn a_cover_of_the_users_stays_until_it_is_taken_back() {
     state.set_cover(&id, None);
     assert!(!second.exists() && state.notices.is_empty());
     assert_eq!(shown(&state), Some(theirs));
+}
+
+#[test]
+fn a_cover_stays_when_its_replacement_cannot_be_saved() {
+    let t = Temp::new("unsaved-cover");
+    exe(&t, "game/game.exe", 10);
+    let mut state = one_game(&t);
+    let id = state.games[0].id.clone();
+    state.set_cover(&id, Some(b"first"));
+    let first = state.own_cover(&id).unwrap();
+
+    // A folder in the place of the settings: nothing can be written over it.
+    let config = t.0.join("config.toml");
+    let saved = fs::read(&config).unwrap();
+    fs::remove_file(&config).unwrap();
+    fs::create_dir(&config).unwrap();
+    state.set_cover(&id, Some(b"second"));
+    state.set_cover(&id, None);
+    assert_eq!(state.notices.len(), 2, "{:?}", state.notices);
+
+    // What the next start reads still has its picture.
+    fs::remove_dir(&config).unwrap();
+    fs::write(&config, saved).unwrap();
+    assert_eq!(AppState::new(config).own_cover(&id), Some(first.clone()));
+    assert!(first.is_file());
+}
+
+#[test]
+fn a_very_long_picture_is_made_small_too() {
+    let t = Temp::new("long-cover");
+    for (size, kept, shown) in [
+        ([3000, 700], (525, 700), (360, 480)),
+        ([500, 3000], (500, 666), (360, 480)),
+        // Nothing is ever made bigger, however thin.
+        ([20, 2000], (20, 26), (20, 26)),
+    ] {
+        let path = t.0.join("picture.png");
+        image::RgbImage::new(size[0], size[1]).save(&path).unwrap();
+        let copy = image::load_from_memory(&covers::copy(&path).unwrap()).unwrap();
+        let loaded = covers::load(&path).unwrap();
+        assert_eq!(((copy.width(), copy.height()), loaded.dimensions()), (kept, shown), "{size:?}");
+    }
 }

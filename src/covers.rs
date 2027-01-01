@@ -43,12 +43,20 @@ pub fn hash(bytes: impl AsRef<[u8]>) -> String {
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Reads a picture, cut to fill `width` by `height` when it is bigger. By its content: not every launcher gives its
-/// files an extension. WebP works too, because GPUI turns it on.
+/// Reads a picture, cut to fill `width` by `height` when a side is bigger, and never enlarged. By its content: not
+/// every launcher gives its files an extension. WebP works too, because GPUI turns it on.
 fn read(path: &Path, [width, height]: [u32; 2]) -> Option<DynamicImage> {
     let reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
     let picture = reader.decode().map_err(|error| log::warn!("cover: {error}")).ok()?;
-    let bigger = picture.width() > width && picture.height() > height;
+    let (w, h) = (picture.width(), picture.height());
+    if w <= width && h <= height {
+        return Some(picture);
+    }
+    // The ends of a long side go first: filling with all of it could make a huge picture on the way.
+    let cut_w = w.min(h.saturating_mul(width) / height).max(1);
+    let cut_h = h.min(w.saturating_mul(height) / width).max(1);
+    let picture = picture.crop_imm((w - cut_w) / 2, (h - cut_h) / 2, cut_w, cut_h);
+    let bigger = cut_w > width || cut_h > height;
     Some(if bigger { picture.resize_to_fill(width, height, FilterType::Triangle) } else { picture })
 }
 

@@ -203,19 +203,37 @@ fn the_overlay_and_the_menu_work_over_a_wine_game() {
 /// What **Record** in the panel over the game does: ANR has nothing but its keys.
 #[test]
 #[ignore = "needs an X server and a window manager"]
-fn a_key_reaches_the_window_in_front() {
+fn a_key_reaches_the_game_and_no_other_window() {
     use std::{io::Read as _, process::Stdio};
-    let mut xev = Command::new("xev").args(["-event", "keyboard"]).stdout(Stdio::piped()).spawn().expect("xev");
-    let mut out = xev.stdout.take().unwrap();
-    let xev = Running(xev);
-    wait_for("window in front", || platform::foreground().filter(|front| front.1 == xev.0.id()));
-    platform::press(anr_companion::hotkeys::vk("F6").unwrap());
-    platform::press(anr_companion::hotkeys::vk("Insert").unwrap());
+    let listen = || {
+        let mut xev = Command::new("xev").args(["-event", "keyboard"]).stdout(Stdio::piped()).spawn().expect("xev");
+        let out = xev.stdout.take().unwrap();
+        let xev = Running(xev);
+        let window = wait_for("window in front", || platform::foreground().filter(|front| front.1 == xev.0.id())).0;
+        (xev, window, out)
+    };
+    let press = |key: &str| platform::press(anr_companion::hotkeys::vk(key).unwrap());
+    let heard = |xev: Running, mut out: std::process::ChildStdout| {
+        drop(xev);
+        let mut text = String::new();
+        out.read_to_string(&mut text).unwrap();
+        text
+    };
+
+    let (game, window, out) = listen();
+    platform::restore_foreground(window);
+    press("F6");
+    press("Insert");
     std::thread::sleep(Duration::from_secs(1));
-    drop(xev);
-    let mut text = String::new();
-    out.read_to_string(&mut text).unwrap();
+    // The user moved on to another program: the key is not for it.
+    let (other, _, other_out) = listen();
+    platform::restore_foreground(window);
+    press("F7");
+    std::thread::sleep(Duration::from_secs(1));
+
+    let (game, other) = (heard(game, out), heard(other, other_out));
     for key in ["F6", "Insert"] {
-        assert_eq!(text.matches(&format!(", {key})")).count(), 2, "{key} goes down and up: {text}");
+        assert_eq!(game.matches(&format!(", {key})")).count(), 2, "{key} goes down and up: {game}");
     }
+    assert!(!game.contains(", F7)") && !other.contains(", F7)"), "{game}{other}");
 }

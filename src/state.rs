@@ -149,10 +149,13 @@ impl AppState {
         }
     }
 
-    pub fn save_config(&mut self) {
-        if let Err(error) = self.config.save(&self.config_path) {
-            self.notices.push(save_error(&self.config_path, &error));
+    /// Whether it was saved. A failure is also a notice.
+    pub fn save_config(&mut self) -> bool {
+        let saved = self.config.save(&self.config_path);
+        if let Err(error) = &saved {
+            self.notices.push(save_error(&self.config_path, error));
         }
+        saved.is_ok()
     }
 
     pub fn set_send_errors(&mut self, on: bool) {
@@ -219,9 +222,10 @@ impl AppState {
             }
         }
         let old = std::mem::replace(&mut self.config.games.entry(id.to_owned()).or_default().cover, name);
-        self.save_config();
-        // Two games may have the same one.
-        if let Some(old) = old.filter(|old| self.config.games.values().all(|game| game.cover.as_ref() != Some(old))) {
+        // Unsaved, the file on disk still names the old one. Two games may have the same one.
+        if self.save_config()
+            && let Some(old) = old.filter(|old| self.config.games.values().all(|game| game.cover.as_ref() != Some(old)))
+        {
             let _ = fs::remove_file(folder.join(old));
         }
     }

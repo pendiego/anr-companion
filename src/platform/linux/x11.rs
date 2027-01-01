@@ -133,9 +133,14 @@ pub fn take_focus(window: &Window) {
     });
 }
 
+/// The process of the game last given the keyboard back: a pressed key is only for it. By process, because a game may
+/// put another window in the place of its first.
+static GAME: AtomicU32 = AtomicU32::new(0);
+
 /// Gives the game the keyboard back, unless the user already moved on to something else.
 pub fn restore_foreground(game: u32) {
     let Some(server) = server() else { return };
+    GAME.store(server.pid(game).unwrap_or(0), Ordering::Relaxed);
     let ours = |window| window == MENU.load(Ordering::Relaxed) || server.pid(window) == Some(std::process::id());
     // Some window managers name no window while one they do not manage, like the menu, has the keyboard.
     if server.active().is_some_and(|window| !ours(window)) {
@@ -176,11 +181,15 @@ fn keysym(key: u16) -> Option<u32> {
     })
 }
 
-/// Presses a key, by its Windows code, for the game that just got the keyboard back. Held like a finger would: ANR
-/// looks at the keyboard once a frame.
+/// Presses a key, by its Windows code, for the game that just got the keyboard back, unless something else is in front
+/// by then. Held like a finger would: ANR looks at the keyboard once a frame.
 pub fn press(key: u16) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(300));
+        if foreground().is_none_or(|(_, pid)| pid != GAME.load(Ordering::Relaxed)) {
+            log::warn!("key not pressed: the game is not in front");
+            return None;
+        }
         let (server, sym) = (server()?, keysym(key)?);
         let setup = server.x.setup();
         let count = setup.max_keycode - setup.min_keycode + 1;
