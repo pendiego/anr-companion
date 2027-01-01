@@ -1,6 +1,7 @@
 //! The menu: one view, floating over the game or in a desktop window.
 
 mod add;
+pub mod detection;
 pub mod games;
 pub mod hud;
 mod install;
@@ -75,6 +76,7 @@ pub struct Menu {
     pub page: Page,
     /// The game whose page is open; none is the library.
     pub selected: Option<String>,
+    pub fg_tip: Option<(crate::gpu::FrameGeneration, Option<bool>)>,
     tab: Tab,
     filter: Filter,
     search: Entity<InputState>,
@@ -148,6 +150,7 @@ impl Menu {
             quick: playing.is_some(),
             page: Page::Games,
             selected,
+            fg_tip: None,
             tab: Tab::default(),
             filter: Filter::default(),
             search,
@@ -276,6 +279,27 @@ impl Menu {
     }
 
     pub fn select(&mut self, id: String, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        self.fg_tip = state.game(&id).and_then(|game| {
+            let card = state.card.as_ref()?.frame_generation();
+            detection::tip(game, cfg!(windows), card).map(|kind| (kind, None))
+        });
+        if let Some((kind, _)) = self.fg_tip && let Some(game) = state.game(&id) {
+            let dir = game.exe_dir.clone();
+            let selected = id.clone();
+            let read = cx.background_spawn(async move {
+                crate::platform::driver_frame_generation(crate::game::launch_exe(&dir).as_deref())
+            });
+            cx.spawn(async move |this, cx| {
+                let setting = read.await;
+                let _ = this.update(cx, |menu, cx| {
+                    if menu.selected.as_ref() == Some(&selected) {
+                        menu.fg_tip = Some((kind, setting));
+                        cx.notify();
+                    }
+                });
+            }).detach();
+        }
         self.selected = Some(id);
         self.tab = Tab::default();
         self.refocus = true;

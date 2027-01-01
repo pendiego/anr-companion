@@ -2259,3 +2259,78 @@ fn card_frame_generation_goes_by_the_name() {
         assert_eq!(card.frame_generation(), expected, "{name}");
     }
 }
+
+#[test]
+fn detection_decisions() {
+    use anr_companion::{gpu::FrameGeneration::*, ui::detection::*};
+    let t = Temp::new("decisions");
+    exe(&t, "game.exe", 10);
+    fs::write(t.0.join("nvngx_dlss.dll"), b"x").unwrap();
+    let mut g = Game::inspect(Some("steam:8".into()), "Game".into(), t.0.clone(), None, false).unwrap();
+    assert_eq!(action(&g, Compat::Works, false), "games.details");
+    assert_eq!(verdict(&g, Compat::Unknown).1, "games.not_verified");
+    assert_eq!(verdict(&g, Compat::Works).1, "risk.unknown");
+    g.play = Some(Play::Single);
+    assert_eq!(verdict(&g, Compat::Likely).1, "compat.likely");
+    assert_eq!(action(&g, Compat::Likely, false), "game.install");
+    assert_eq!(action(&g, Compat::Works, true), "games.details");
+    assert_eq!(tip(&g, true, Some(Multi)), None);
+    g.native_fg = true;
+    for kind in [Single, Multi] {
+        assert_eq!(tip(&g, true, Some(kind)), Some(kind));
+        assert_eq!(tip(&g, false, Some(kind)), None);
+    }
+    assert_eq!(tip(&g, true, None), None);
+    assert_eq!(tip_text(Single, None), ("game.fg40", None));
+    assert_eq!(tip_text(Multi, Some(false)), ("game.fg50", None));
+    assert_eq!(tip_text(Multi, Some(true)), ("game.fg50", Some("game.fg_driver")));
+    g.kind = InstallKind::Standalone;
+    assert_eq!(tip(&g, true, Some(Multi)), None);
+    g.kind = InstallKind::None;
+    g.play = Some(Play::Both);
+    assert_eq!(action(&g, Compat::Works, false), "games.details");
+    assert_eq!(verdict(&g, Compat::Unknown).1, "risk.caution");
+    assert!(!blocked(g.needs_confirmation(), false, false, false));
+    g.play = Some(Play::Online);
+    assert_eq!(reason(&g, true).0, "install.online");
+    assert!(blocked(g.needs_confirmation(), false, false, false));
+    assert!(!blocked(true, false, true, false));
+    assert!(!blocked(true, true, false, false));
+    assert!(blocked(true, false, true, true));
+    g.anti_cheat = true;
+    assert_eq!(reason(&g, true).0, "install.anticheat");
+    g.anti_cheats = vec![" ".into(), "VAC".into()];
+    assert_eq!(reason(&g, false), ("risk.named", "VAC".into()));
+    assert_eq!(verdict(&g, Compat::Switch(None)).1, "compat.change");
+    assert_eq!(verdict(&g, Compat::Never).1, "compat.no");
+    assert_eq!(verdict(&g, Compat::Likely).1, "risk.avoid");
+}
+
+#[test]
+fn detection_library() {
+    use anr_companion::ui::{Filter, library::{Standing, filtered}};
+    let t = Temp::new("grouping");
+    let game = |name: &str, build, likely| {
+        exe(&t, &format!("{name}/game.exe"), 10);
+        t.file(&format!("{name}/nvngx_dlss.dll"), b"x");
+        let mut g = Game::inspect(Some(name.into()), name.into(), t.0.join(name), None, false).unwrap();
+        g.build = build;
+        g.likely_modern = likely;
+        g
+    };
+    let mut state = AppState::new(t.0.join("config.toml"));
+    state.set_games(vec![
+        game("Alpha", None, true),
+        game("Beta", Some(Build::Modern), false),
+        game("Gamma", Some(Build::Optional("-dx12")), false),
+        game("Delta", None, false),
+    ]);
+    let (counts, cards) = filtered(&state, Filter::All, "");
+    assert_eq!(counts, [4, 0, 1, 2, 1]);
+    assert_eq!(cards[0].0, Standing::Without);
+    assert_eq!(cards[1].0, Standing::Likely);
+    assert_eq!(filtered(&state, Filter::Unverified, "alp"), (counts, vec![cards[1]]));
+    assert_eq!(filtered(&state, Filter::Incompatible, "").1, [cards[3]]);
+    state.running.insert("Alpha".into());
+    assert_eq!(filtered(&state, Filter::All, "").1[0].0, Standing::Running);
+}

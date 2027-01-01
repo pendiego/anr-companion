@@ -992,3 +992,79 @@ fn covers() {
     }
     let _ = fs::remove_dir_all(&h.root);
 }
+
+#[test]
+fn detection() {
+    use anr_companion::steam::Play;
+    let mut h = Harness::new("detection");
+    for language in [Language::PtBr, Language::En] {
+        let lang = language.locale();
+        let state = h.state(language);
+        for case in [
+            "library-risk", "library-risk-scroll", "game-likely-both", "game-switch-option",
+            "game-installed-named", "game-fg50-driver", "install-named", "install-missing",
+        ] {
+            let wide = matches!(case, "library-risk-scroll" | "game-likely-both" | "install-missing");
+            if lang == "en" && (wide || case == "library-risk") {
+                continue;
+            }
+            let root = h.root.join(format!("{lang}-{case}"));
+            let installed = case == "game-installed-named";
+            let mut game = fake_game(&root, "The Witcher 3: Wild Hunt Complete Edition",
+                if installed { "opti" } else { "dlss" });
+            game.manual = false;
+            game.build = match case {
+                "game-likely-both" => None,
+                "game-switch-option" => Some(Build::Optional("-force-d3d12")),
+                _ => Some(Build::Modern),
+            };
+            game.likely_modern = game.build.is_none();
+            game.play = match case {
+                "install-missing" => None,
+                "game-switch-option" => Some(Play::Online),
+                _ => Some(Play::Both),
+            };
+            if case.ends_with("named") || case.starts_with("library") {
+                game.anti_cheat = true;
+                game.anti_cheats = vec!["Easy Anti-Cheat".into(), "nProtect GameGuard".into()];
+            }
+            let id = game.id.clone();
+            let mut list = vec![game];
+            if case == "library-risk" {
+                list.push(fake_game(&root, "Alan Wake 2", "opti"));
+                list.push(fake_game(&root, "Control", "standalone"));
+            } else if case == "library-risk-scroll" {
+                for (name, build) in [("Control", Build::Old), ("Portal", Build::Optional("-dx12")),
+                    ("Myst", Build::Modern)] {
+                    let mut other = fake_game(&root, name, "dlss");
+                    other.manual = false;
+                    other.build = Some(build);
+                    other.play = Some(Play::Online);
+                    if name == "Myst" {
+                        other.dlss.clear();
+                    }
+                    list.push(other);
+                }
+            }
+            h.cx.update(|cx| state.update(cx, |s, _| {
+                s.running.clear();
+                s.set_games(list);
+                if case == "library-risk" {
+                    s.running.insert("test:Control".into());
+                }
+            }));
+            let size = if wide { (1200., 800.) } else { (880., 600.) };
+            h.menu(&format!("{lang}-{}-{case}", size.0), &state, size, false, |menu, window, cx| {
+                if !case.starts_with("library") {
+                    menu.select(id.clone(), cx);
+                    if case == "game-fg50-driver" {
+                        menu.fg_tip = Some((gpu::FrameGeneration::Multi, Some(true)));
+                    }
+                    if case.starts_with("install") {
+                        menu.open_install(id, window, cx);
+                    }
+                }
+            });
+        }
+    }
+}

@@ -12,7 +12,7 @@ use gpui::{
     ParentElement, SharedString, StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    Disableable as _, Icon,
+    Disableable as _, Icon, WindowExt as _,
     menu::{DropdownMenu as _, PopupMenuItem},
     slider::{SliderEvent, SliderState},
 };
@@ -20,7 +20,7 @@ use gpui_kit_assets::IconName;
 use rust_i18n::t;
 
 use super::{
-    Menu, hud,
+    Menu, detection, hud,
     material::{Knob, Toggle},
     widgets::{self, Labelled as _},
 };
@@ -106,15 +106,36 @@ fn latest_log(dirs: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
         .max_by_key(|p| p.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH))
 }
 
-/// What keeps ANR from working in a game, and what to do about it.
-fn compat_problem(compat: Compat, installed: bool) -> Option<String> {
-    Some(match compat {
-        Compat::Unknown | Compat::Likely | Compat::Works => return None,
+fn answers(game: &Game, compat: Compat, blocked: bool) -> Div {
+    let installed = game.kind != InstallKind::None;
+    let mut help = match compat {
+        Compat::Works => t!("compat.works").into_owned(),
+        Compat::Likely => t!("compat.likely_help").into_owned(),
+        Compat::Unknown => t!("compat.unknown").into_owned(),
         Compat::Switch(Some(option)) => t!("compat.option", option = option).into_owned(),
         Compat::Switch(None) => t!("compat.switch").into_owned(),
         Compat::Never if installed => format!("{} {}", t!("compat.never"), t!("compat.uninstall")),
         Compat::Never => t!("compat.never").into_owned(),
-    })
+    };
+    if matches!(compat, Compat::Likely | Compat::Unknown) && (!game.anti_cheat || installed) {
+        help = format!("{help} {}", t!("compat.check"));
+    }
+    let row = |icon, title: String, help: String| {
+        div().flex().gap(px(10.)).child(Icon::new(icon).size(px(16.)).flex_none()).child(
+            div().flex_1().min_w_0().child(widgets::label(title)).child(widgets::caption(help)),
+        )
+    };
+    let (icon, key) = detection::technical(compat);
+    let (shield, risk) = detection::recommendation(game.risk());
+    let (reason, names) = detection::reason(game, false);
+    let mut advice = t!(reason, name = names).into_owned();
+    if blocked {
+        let warning = t!("warning.inactive", reason = t!("warning.anti_cheat"));
+        advice = format!("{advice} {warning}.");
+    }
+    div().w_full().flex_none().flex().flex_col().gap(px(12.))
+        .child(row(icon, format!("{} · {}", t!("compat.question"), t!(key)), help))
+        .child(row(shield, format!("{} · {}", t!("risk.title"), t!(risk)), advice))
 }
 
 /// The three things ANR does, as their options are called.
@@ -205,7 +226,7 @@ impl Menu {
         }
     }
 
-    pub(super) fn game_page(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn game_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(game) = self.selected.as_ref().and_then(|id| self.state.read(cx).game(id).cloned()) else {
             // It left the library.
             return self.back(cx).into_any_element();
@@ -217,7 +238,7 @@ impl Menu {
             .flex()
             .gap(px(24.))
             .child(self.game_side(&game, cx))
-            .child(self.game_options(&game, wide, cx))
+            .child(self.game_options(&game, wide, window.has_active_dialog(cx), cx))
             .into_any_element()
     }
 
@@ -319,7 +340,7 @@ impl Menu {
             .child(files)
     }
 
-    fn game_options(&mut self, game: &Game, wide: bool, cx: &mut Context<Self>) -> Div {
+    fn game_options(&mut self, game: &Game, wide: bool, dialog: bool, cx: &mut Context<Self>) -> Div {
         let state = self.state.read(cx);
         let running = state.running.contains(&game.id);
         let current = state.current.as_ref().is_some_and(|c| c.0 == game.id);
@@ -330,10 +351,10 @@ impl Menu {
         let accent = theme::accent(state.config.hud.accent);
         let installed = game.kind != InstallKind::None;
         let compat = state.compat(&game.id);
-        let problem = compat_problem(compat, installed).or_else(|| {
-            let least = state.card.as_ref()?.least()?;
-            Some(t!("card.old", least = least).into_owned())
-        });
+        let problem = state.card.as_ref().and_then(|card| card.least())
+            .map(|least| t!("card.old", least = least).into_owned());
+        let blocked = hidden == Some("warning.anti_cheat");
+        let hidden = hidden.filter(|_| !blocked);
         let vendor = state.card.as_ref().map(|card| card.vendor);
         let generates = matches!(self.values.get("fg").and_then(|v| v.as_deref()), Some("1" | APEX));
         // The driver may have settings for each game: what it said is about the one that is running.
@@ -397,11 +418,14 @@ impl Menu {
         // In a folder the game does not use: there is something to repair, not to install.
         let astray = !installed && game.strays().next().is_some();
         if !installed && !astray {
-            body = body.child(self.offer(game, compat, problem.is_none(), cx)).child(
+            let fine = problem.is_none() && !matches!(compat, Compat::Never | Compat::Switch(_));
+            body = body.child(self.offer(game, compat, fine, dialog, cx)).child(
                 div().flex_none().flex().gap(px(12.)).children(
                     ["sr", "rr", "fg"].map(|id| feature(id, widgets::tr(&format!("field.{id}.help")), false, None)),
                 ),
             );
+        } else {
+            body = body.child(answers(game, compat, blocked));
         }
         body = body.children(self.launch_options(game, cx));
 
@@ -472,10 +496,6 @@ impl Menu {
             .gap(px(16.))
             .child(header)
             .children(problem.map(|text| widgets::notice(stop, text)))
-            .children(
-                (game.anti_cheat && !installed && compat_problem(compat, installed).is_none())
-                    .then(|| widgets::notice(IconName::ShieldAlert, t!("game.anti_cheat").into_owned())),
-            )
             .children(silent.map(|text| widgets::notice(IconName::PowerOff, text)))
             .children(clash.map(|text| widgets::notice(IconName::Timer, text)))
             .when(restart, |d| d.child(widgets::notice(IconName::Check, t!("game.restart").into_owned())))
@@ -485,15 +505,16 @@ impl Menu {
     }
 
     /// What ANR would do for a game without it, and the way to install it.
-    fn offer(&self, game: &Game, compat: Compat, fine: bool, cx: &mut Context<Self>) -> Div {
-        let note = match compat {
-            Compat::Never => Some("compat.forced"),
-            _ if game.anti_cheat => Some("game.anti_cheat_help"),
-            Compat::Works if game.has_dlss() && fine => Some("compat.works"),
-            Compat::Unknown | Compat::Likely => Some("compat.unknown"),
-            _ => None,
-        };
-        let go = fine && !game.anti_cheat;
+    fn offer(&self, game: &Game, compat: Compat, fine: bool, dialog: bool, cx: &mut Context<Self>) -> Div {
+        let note = self.fg_tip.map(|(kind, driver)| {
+            let (key, extra) = detection::tip_text(kind, driver);
+            let mut text = t!(key).into_owned();
+            if let Some(extra) = extra {
+                text = format!("{text} {}", t!(extra));
+            }
+            widgets::notice(IconName::Info, text).w_full()
+        });
+        let go = fine && !game.needs_confirmation();
         let label = if go { "game.install" } else { "game.install_anyway" };
         let id = game.id.clone();
         widgets::surface(24.)
@@ -504,9 +525,9 @@ impl Menu {
             .items_start()
             .gap(px(10.))
             .child(widgets::title(t!("game.no_anr").into_owned()).font_weight(FontWeight::SEMIBOLD))
-            .child(div().line_height(px(20.)).child(t!("game.no_anr_help").into_owned()))
+            .child(answers(game, compat, false).when(dialog, |d| d.opacity(0.)))
             .when(!game.has_dlss(), |d| d.child(widgets::caption(t!("game.no_dlss").into_owned())))
-            .children(note.map(|note| widgets::caption(t!(note).into_owned())))
+            .children(note)
             .child(widgets::plate("install", go, 44., cx, |button| {
                 button
                     .icon(IconName::Download)

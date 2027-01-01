@@ -77,15 +77,9 @@ games.updating:
 games.not_verified:
   en: "Not verified"
   pt-BR: "Não verificado"
-games.anti_cheat:
-  en: "Has an anti-cheat"
-  pt-BR: "Tem anti-cheat"
 games.no_dlss:
   en: "No DLSS"
   pt-BR: "Sem DLSS"
-games.does_not_work:
-  en: "Incompatible"
-  pt-BR: "Incompatível"
 add.title:
   en: "Add a game"
   pt-BR: "Adicionar um jogo"
@@ -161,9 +155,6 @@ add.show:
 game.no_anr:
   en: "ANR is not in this game yet"
   pt-BR: "O ANR ainda não está neste jogo"
-game.no_anr_help:
-  en: "It sharpens the image and generates extra frames."
-  pt-BR: "Ele melhora a imagem e gera quadros extras."
 game.no_dlss:
   en: "This game does not seem to have DLSS; ANR may not work in it."
   pt-BR: "Este jogo parece não ter DLSS; o ANR pode não funcionar nele."
@@ -173,18 +164,93 @@ game.install:
 game.install_anyway:
   en: "Install anyway"
   pt-BR: "Instalar mesmo assim"
+games.details:
+  en: "View details"
+  pt-BR: "Ver detalhes"
+compat.question:
+  en: "Does ANR work here?"
+  pt-BR: "O ANR funciona aqui?"
+compat.yes:
+  en: "Works"
+  pt-BR: "Funciona"
+compat.likely:
+  en: "Likely"
+  pt-BR: "Provável"
+compat.change:
+  en: "Switch API"
+  pt-BR: "Trocar API"
+compat.no:
+  en: "Won’t work"
+  pt-BR: "Não funciona"
+compat.unsure:
+  en: "Unknown"
+  pt-BR: "Não sei"
 compat.works:
-  en: "Compatible: this game uses DirectX 12 or Vulkan."
-  pt-BR: "Compatível: este jogo usa DirectX 12 ou Vulkan."
+  en: "The game uses DirectX 12 or Vulkan."
+  pt-BR: "O jogo usa DirectX 12 ou Vulkan."
+compat.likely_help:
+  en: "The game files suggest ANR may work. This hasn’t been confirmed in play."
+  pt-BR: "Os arquivos do jogo indicam que o ANR pode funcionar. Falta confirmar durante o jogo."
 compat.unknown:
-  en: "It is not known yet whether ANR works in this game. Before installing, play it for a minute with ANR Companion open: the answer shows up here."
-  pt-BR: "Ainda não dá para saber se o ANR funciona neste jogo. Antes de instalar, jogue por um minuto com o ANR Companion aberto: a resposta aparece aqui."
+  en: "We don’t know which graphics API the game uses."
+  pt-BR: "Ainda não sabemos qual API gráfica o jogo usa."
+compat.check:
+  en: "Play for a minute with ANR Companion open, then check here again."
+  pt-BR: "Jogue por um minuto com o ANR Companion aberto e confira aqui de novo."
+risk.title:
+  en: "Ban risk"
+  pt-BR: "Risco de banimento"
+risk.use:
+  en: "OK to use"
+  pt-BR: "Pode usar"
+risk.caution:
+  en: "Use caution"
+  pt-BR: "Cuidado"
+risk.avoid:
+  en: "Not recommended"
+  pt-BR: "Não recomendado"
+risk.unknown:
+  en: "Unknown"
+  pt-BR: "Não sei"
+risk.single:
+  en: "Single-player only. No known anti-cheat."
+  pt-BR: "Só para um jogador. Nenhum anti-cheat conhecido."
+risk.both:
+  en: "This game has single-player and online modes. No known anti-cheat. Use ANR offline only."
+  pt-BR: "Há modos para um jogador e online. Nenhum anti-cheat conhecido. Use o ANR só offline."
+risk.named:
+  en: "This game uses %{name}. It may block ANR, and using ANR could get you banned."
+  pt-BR: "Este jogo usa %{name}. Ele pode bloquear o ANR, e usar o ANR pode causar banimento."
+risk.cheat:
+  en: "This game has anti-cheat protection. Using ANR could get you banned."
+  pt-BR: "Este jogo tem anti-cheat. Usar o ANR pode causar banimento."
+risk.online:
+  en: "This game is online only. Using ANR could get you banned."
+  pt-BR: "Este jogo é só online. Usar o ANR pode causar banimento."
+risk.missing:
+  en: "There isn’t enough information to assess the risk. Check the game’s rules before installing."
+  pt-BR: "Faltam dados para avaliar o risco. Confira as regras do jogo antes de instalar."
+install.named:
+  en: "This game uses %{name}. I understand that using ANR could get me banned."
+  pt-BR: "Este jogo usa %{name}. Entendo que usar o ANR pode causar banimento."
+install.anticheat:
+  en: "This game has anti-cheat protection. I understand that using ANR could get me banned."
+  pt-BR: "Este jogo tem anti-cheat. Entendo que usar o ANR pode causar banimento."
+install.online:
+  en: "This game is online only. I understand that using ANR could get me banned."
+  pt-BR: "Este jogo é só online. Entendo que usar o ANR pode causar banimento."
+game.fg40:
+  en: "This game already offers NVIDIA Frame Generation. Try it in the game first. You can still install ANR."
+  pt-BR: "Este jogo já oferece o Frame Generation da NVIDIA. Vale experimentar primeiro o do jogo. Você ainda pode instalar o ANR."
+game.fg50:
+  en: "This game already offers NVIDIA Frame Generation. Try it in the game first. You can also try higher multipliers in the NVIDIA App. You can still install ANR."
+  pt-BR: "Este jogo já oferece o Frame Generation da NVIDIA. Vale experimentar primeiro o do jogo. Você também pode tentar multiplicadores maiores no NVIDIA App. O ANR continua disponível."
+game.fg_driver:
+  en: "A Frame Generation setting is already enabled in the driver."
+  pt-BR: "Já há um ajuste de Frame Generation ligado no driver."
 compat.never:
   en: "ANR does not work in this game: it needs DirectX 12 or Vulkan."
   pt-BR: "O ANR não funciona neste jogo: ele precisa de DirectX 12 ou Vulkan."
-compat.forced:
-  en: "The game was made without them. Forcing it only shows a black screen."
-  pt-BR: "O jogo foi feito sem eles. Forçar só resulta em tela preta."
 compat.uninstall:
   en: "It is best to uninstall it here."
   pt-BR: "O melhor é desinstalar o ANR daqui."
@@ -671,12 +737,6 @@ repair.go:
 repair.running:
   en: "Fixing ANR… %{percent}%"
   pt-BR: "Corrigindo o ANR… %{percent}%"
-game.anti_cheat:
-  en: "This game has an anti-cheat."
-  pt-BR: "Este jogo tem anti-cheat."
-game.anti_cheat_help:
-  en: "It can keep ANR from loading, and using ANR online can get you banned."
-  pt-BR: "Ele pode impedir o ANR de carregar, e usar o ANR online pode causar banimento."
 overlay.title:
   en: "Overlay"
   pt-BR: "Overlay"
@@ -935,12 +995,6 @@ install.folder:
 install.change:
   en: "Change"
   pt-BR: "Alterar"
-install.offline:
-  en: "Use only in single-player or offline games."
-  pt-BR: "Use apenas em jogos single-player ou offline."
-install.anticheat:
-  en: "I understand that using it online can get me banned"
-  pt-BR: "Entendo que usar online pode causar banimento"
 install.go:
   en: "Install"
   pt-BR: "Instalar"

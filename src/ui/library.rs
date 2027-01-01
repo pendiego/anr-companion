@@ -52,13 +52,13 @@ impl Filter {
 
 /// Where a game and ANR stand, in the order the library shows them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Standing {
+pub enum Standing {
     Running,
     Installed,
-    /// Nobody knows yet whether it can work.
-    Unverified,
     Without,
-    AntiCheat,
+    Likely,
+    Unverified,
+    NotAdvised,
     /// Without DLSS there may be nothing for ANR to replace.
     NoDlss,
     Incompatible,
@@ -74,8 +74,9 @@ impl Standing {
             match state.compat(&game.id) {
                 Compat::Never | Compat::Switch(_) => Self::Incompatible,
                 _ if !game.has_dlss() && !game.manual => Self::NoDlss,
-                _ if game.anti_cheat => Self::AntiCheat,
-                Compat::Unknown | Compat::Likely => Self::Unverified,
+                _ if game.needs_confirmation() => Self::NotAdvised,
+                Compat::Likely => Self::Likely,
+                Compat::Unknown => Self::Unverified,
                 Compat::Works => Self::Without,
             }
         }
@@ -86,10 +87,10 @@ impl Standing {
             Filter::All => true,
             Filter::With => game.kind != InstallKind::None || self == Self::Installed,
             Filter::Without => {
-                matches!(self, Self::Without | Self::AntiCheat)
+                matches!(self, Self::Without | Self::NotAdvised)
                     || (self == Self::Running && game.kind == InstallKind::None)
             }
-            Filter::Unverified => self == Self::Unverified,
+            Filter::Unverified => matches!(self, Self::Likely | Self::Unverified),
             Filter::Incompatible => matches!(self, Self::NoDlss | Self::Incompatible),
         }
     }
@@ -99,10 +100,28 @@ impl Standing {
         gpui::rgb(match self {
             Self::Running => 0x8A8C92,
             Self::Installed => 0x6A6C72,
-            Self::Unverified | Self::Without => 0x5C5E64,
+            Self::Likely | Self::Unverified | Self::Without => 0x5C5E64,
             _ => 0x3F4147,
         })
     }
+}
+
+/// Counts describe the whole library even during a search.
+pub fn filtered(state: &AppState, filter: Filter, query: &str) -> ([usize; 5], Vec<(Standing, usize)>) {
+    let mut counts = [0; Filter::ALL.len()];
+    let mut cards: Vec<(Standing, usize)> = Vec::with_capacity(state.games.len());
+    for (index, game) in state.games.iter().enumerate() {
+        let standing = Standing::of(state, game);
+        for (count, (filter, _)) in counts.iter_mut().zip(Filter::ALL) {
+            *count += usize::from(standing.passes(game, filter));
+        }
+        if standing.passes(game, filter) && (query.is_empty() || game.name.to_lowercase().contains(&query)) {
+            cards.push((standing, index));
+        }
+    }
+    // Stable, and the games are in order of name.
+    cards.sort_by_key(|(standing, _)| *standing);
+    (counts, cards)
 }
 
 /// What the button on a cover does.
@@ -131,7 +150,7 @@ pub fn initials(name: &str) -> String {
 
 /// A game's picture, filling a cover. Dim when ANR has nothing to do there, as the tones are.
 fn picture(image: Arc<RenderImage>, standing: Standing, radius: f32) -> impl IntoElement {
-    let out = matches!(standing, Standing::AntiCheat | Standing::NoDlss | Standing::Incompatible);
+    let out = matches!(standing, Standing::NotAdvised | Standing::NoDlss | Standing::Incompatible);
     let image = gpui::img(image).size_full().min_h_0().rounded(px(radius - 1.)).object_fit(ObjectFit::Cover);
     div().absolute().inset_0().flex().when(out, |d| d.opacity(0.4)).child(image)
 }
@@ -257,19 +276,7 @@ impl Menu {
     pub(super) fn library_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let query = self.search.read(cx).value().trim().to_lowercase();
         let state = self.state.read(cx);
-        let mut counts = [0; Filter::ALL.len()];
-        let mut cards: Vec<(Standing, usize)> = Vec::with_capacity(state.games.len());
-        for (index, game) in state.games.iter().enumerate() {
-            let standing = Standing::of(state, game);
-            for (count, (filter, _)) in counts.iter_mut().zip(Filter::ALL) {
-                *count += usize::from(standing.passes(game, filter));
-            }
-            if standing.passes(game, self.filter) && (query.is_empty() || game.name.to_lowercase().contains(&query)) {
-                cards.push((standing, index));
-            }
-        }
-        // Stable, and the games are in order of name.
-        cards.sort_by_key(|(standing, _)| *standing);
+        let (counts, cards) = filtered(state, self.filter, &query);
         let (known, looking) = (!state.games.is_empty(), !state.searched);
 
         let search = widgets::surface(20.)
@@ -473,28 +480,19 @@ impl Menu {
                 (IconName::Download, Act::Update, "update.go", IconName::ArrowUp, t!("games.outdated").into_owned())
             }
             Standing::Installed => (IconName::Play, Act::Play, "game.play", IconName::Check, installed()),
-            Standing::Unverified => (
-                IconName::ScanSearch,
-                Act::Open,
-                "games.verify",
-                IconName::CircleQuestionMark,
-                t!("games.not_verified").into_owned(),
-            ),
-            Standing::Without => {
-                (IconName::Plus, Act::Install, "game.install", IconName::CircleDashed, t!("kind.none").into_owned())
-            }
-            Standing::AntiCheat => (
-                IconName::TriangleAlert,
-                Act::Open,
-                "games.risks",
-                IconName::ShieldAlert,
-                t!("games.anti_cheat").into_owned(),
-            ),
-            Standing::NoDlss => {
-                (IconName::Info, Act::Open, "games.why", IconName::Ban, t!("games.no_dlss").into_owned())
-            }
-            Standing::Incompatible => {
-                (IconName::Info, Act::Open, "games.why", IconName::Ban, t!("games.does_not_work").into_owned())
+            _ => {
+                let compat = state.compat(&game.id);
+                let card = state.card.as_ref().and_then(|card| card.frame_generation());
+                let tip = super::detection::tip(game, cfg!(windows), card);
+                let label = super::detection::action(game, compat, tip.is_some());
+                let (mark, key) = super::detection::verdict(game, compat);
+                let (icon, act) = match label {
+                    "game.install" => (IconName::Plus, Act::Install),
+                    "games.risks" => (IconName::TriangleAlert, Act::Open),
+                    "games.verify" => (IconName::ScanSearch, Act::Open),
+                    _ => (IconName::Info, Act::Open),
+                };
+                (icon, act, label, mark, t!(key).into_owned())
             }
         };
         let bright = matches!(standing, Standing::Running | Standing::Installed);

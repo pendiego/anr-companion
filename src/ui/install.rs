@@ -43,7 +43,6 @@ pub struct Form {
     beta: bool,
     versions: Liquid,
     exe_dir: PathBuf,
-    anti_cheat: bool,
     acknowledged: bool,
     /// The folder picker did not open.
     no_picker: bool,
@@ -61,7 +60,7 @@ impl Form {
         cx: &mut Context<Self>,
     ) -> Option<Self> {
         let found = state.read(cx).game(&game)?;
-        let (exe_dir, anti_cheat) = (found.exe_dir.clone(), found.anti_cheat);
+        let exe_dir = found.exe_dir.clone();
         Some(Form {
             state,
             title,
@@ -70,7 +69,6 @@ impl Form {
             beta: false,
             versions: Liquid::default(),
             exe_dir,
-            anti_cheat,
             acknowledged: false,
             no_picker: false,
             status: Status::Idle,
@@ -81,6 +79,10 @@ impl Form {
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         let Some(game) = state.game(&self.game) else { return };
+        let working = matches!(self.status, Status::Working);
+        if super::detection::blocked(game.needs_confirmation(), self.uninstall, self.acknowledged, working) {
+            return;
+        }
         let mut remove: Vec<PathBuf> = game.strays().cloned().collect();
         let install = if self.uninstall {
             if game.kind != InstallKind::None {
@@ -155,13 +157,20 @@ impl Render for Form {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let working = matches!(self.status, Status::Working);
         let failed = matches!(self.status, Status::Failed(_));
-        let blocked = working || (!self.uninstall && self.anti_cheat && !self.acknowledged);
+        let state = self.state.read(cx);
+        let found = state.game(&self.game);
+        let required = found.is_some_and(|found| found.needs_confirmation());
+        let blocked = found.is_none()
+            || super::detection::blocked(required, self.uninstall, self.acknowledged, working);
         let progress = self.progress.load(Ordering::Relaxed);
 
         let mut form = widgets::dialog(self.title.clone());
         if self.uninstall {
             form = form.child(widgets::caption(t!("uninstall.body").into_owned()));
         } else {
+            let (_, key) = super::detection::technical(state.compat(&self.game));
+            form = form.child(widgets::hint(t!(key).into_owned()));
+            let advice = found.map(|g| super::detection::advice(g, required)).unwrap_or_default();
             let options = [(false, t!("install.v2").into_owned().into()), (true, t!("install.v1").into_owned().into())];
             let this = cx.entity().downgrade();
             let pick = move |beta, _: &mut Window, cx: &mut App| {
@@ -209,14 +218,15 @@ impl Render for Form {
                                 .child(widgets::hint(self.exe_dir.display().to_string()).truncate()),
                         )
                         .child(change.dim(working)),
-                )
-                .child(widgets::hint(t!("install.offline").into_owned()));
-            if self.anti_cheat {
+                );
+            if !required {
+                form = form.child(widgets::hint(advice));
+            } else {
                 form = form.child(
                     Checkbox::new("anticheat")
                         .checked(self.acknowledged)
                         .disabled(working)
-                        .label(t!("install.anticheat").into_owned())
+                        .label(advice)
                         .on_click(cx.listener(|form, on: &bool, _, cx| {
                             form.acknowledged = *on;
                             cx.notify();
