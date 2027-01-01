@@ -2,7 +2,7 @@
 
 A Windows and Linux app in Rust and GPUI. It installs Apex Neural Rendering (ANR) in games, edits its settings and shows an overlay while a game runs. ANR itself is closed source and made by Apex Compute: this project is independent of it.
 
-`README.md` tells what the app does for its users. Every file in `src/` starts with a `//!` that tells what it is for: read those before you open a whole file.
+`README.md` is the short presentation, and `docs/guide.md` tells users how everything works. Every file in `src/` starts with a `//!` that tells what it is for: read those before you open a whole file.
 
 ## Commands
 
@@ -73,7 +73,7 @@ IMAGE=linux dev/run.sh dev/e2e.sh
 - Take the shortest change that solves the problem. No dependency for what a few lines can do.
 - Comments are short sentences in plain English that give the reason, not a description of the code. `ponytail:` marks a deliberate shortcut, with its limit and the way out.
 - Test what a user would notice, not how the code is written.
-- Behaviour a user can see also changes `README.md`. `docs/overlay.webp` is a cropped in-game screenshot from The Witcher 3, and `docs/games.webp` is `en-library-1200.png`.
+- Behaviour a user can see also changes `docs/guide.md`, and `README.md` only when it mentions that behaviour. `docs/overlay.webp` is a cropped in-game screenshot from The Witcher 3, and `docs/games.webp` is `en-library-1200.png`.
 
 ## Git and releases
 
