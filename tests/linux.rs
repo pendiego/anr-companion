@@ -6,7 +6,7 @@ use std::{
     fs,
     io::Write as _,
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -166,7 +166,7 @@ fn the_overlay_and_the_menu_work_over_a_wine_game() {
     wait_for("overlay on the moved game", || in_corner(&hud, moved).then_some(()));
     screenshot("moved");
 
-    // Big enough for the menu: it covers the game's picture, and follows it.
+    // Big enough for the menu: it opens over the game's picture, and stays where it opened.
     let big = shape_game("100", "60", "1000", "660");
     xdotool(&["key", "ctrl+F11"]);
     wait_for("menu with the keyboard", || (focused_pid() == Some(app_pid)).then_some(()));
@@ -180,9 +180,14 @@ fn the_overlay_and_the_menu_work_over_a_wine_game() {
     };
     wait_for("menu on the game", || covers(big).then_some(()));
     screenshot("windowed");
-    let further = shape_game("180", "100", "960", "640");
-    wait_for("menu on the moved game", || covers(further).then_some(()));
-    xdotool(&["key", "Escape"]);
+    shape_game("180", "100", "960", "640");
+    assert!(covers(big), "the menu moved");
+    // Another program comes to the front: the menu goes, and the game does not get the keyboard.
+    let other = Running(Command::new("xev").stdout(Stdio::null()).spawn().expect("xev"));
+    wait_for("menu closed behind another program", || (!covers(big)).then_some(()));
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(platform::foreground().map(|front| front.1), Some(other.0.id()));
+    drop(other);
     wait_for("game with the keyboard again", || {
         (platform::foreground()?.1 == pid && focused_pid() != Some(app_pid)).then_some(())
     });
@@ -261,7 +266,7 @@ fn the_overlay_and_the_menu_work_over_a_wine_game() {
 #[test]
 #[ignore = "needs an X server and a window manager"]
 fn a_key_reaches_the_game_and_no_other_window() {
-    use std::{io::Read as _, process::Stdio};
+    use std::io::Read as _;
     let listen = || {
         let mut xev = Command::new("xev").args(["-event", "keyboard"]).stdout(Stdio::piped()).spawn().expect("xev");
         let out = xev.stdout.take().unwrap();

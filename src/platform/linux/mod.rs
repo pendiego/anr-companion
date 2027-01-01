@@ -21,7 +21,7 @@ pub use process::{
 };
 pub(super) use x11::window_rects;
 pub use x11::{
-    area, display_of, display_works, foreground, handle_of, make_click_through, place, press, raise,
+    area, display_of, display_works, foreground, handle_of, make_click_through, may_cover, place, press, raise,
     restore_foreground, take_focus,
 };
 

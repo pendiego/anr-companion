@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{Bounds, DisplayId, Pixels, Point, Size, Window, point, px, size};
+use gpui::{Bounds, DisplayId, Pixels, Point, Window, point, px, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use x11rb::{
     CURRENT_TIME, NONE,
@@ -91,7 +91,12 @@ pub(super) fn server() -> Option<&'static Server> {
 /// The window in front and its process.
 pub fn foreground() -> Option<(u32, u32)> {
     let server = server()?;
-    let window = server.active()?;
+    // A window manager may name none while the menu, which it does not manage, has the keyboard.
+    let menu = || {
+        let focus = server.x.get_input_focus().ok()?.reply().ok()?.focus;
+        Some(focus).filter(|&w| w != NONE && w == MENU.load(Ordering::Relaxed))
+    };
+    let window = server.active().or_else(menu)?;
     Some((window, server.pid(window)?))
 }
 
@@ -254,16 +259,18 @@ pub fn area(window: Option<u32>, screen: Bounds<Pixels>) -> Area {
     Area { monitor: whole, game, scale }
 }
 
-/// Moves one of the app's windows, and resizes it if asked, on top of the others.
-pub fn place(window: u32, origin: Point<Pixels>, new: Option<Size<Pixels>>, scale: f32) {
+/// Moves one of the app's windows, on top of the others.
+pub fn place(window: u32, origin: Point<Pixels>, scale: f32) {
     let Some(server) = server() else { return };
     let device = |v: Pixels| (f32::from(v) * scale).round() as i32;
-    let mut to = ConfigureWindowAux::new().x(device(origin.x)).y(device(origin.y)).stack_mode(StackMode::ABOVE);
-    if let Some(new) = new {
-        to = to.width(device(new.width) as u32).height(device(new.height) as u32);
-    }
+    let to = ConfigureWindowAux::new().x(device(origin.x)).y(device(origin.y)).stack_mode(StackMode::ABOVE);
     let _ = server.x.configure_window(window, &to);
     let _ = server.x.flush();
+}
+
+/// X has no windows that always stay on top: any game may have gone over the overlay.
+pub fn may_cover(_: u32) -> bool {
+    true
 }
 
 /// Puts a window back above the others, as a game may have gone over it.

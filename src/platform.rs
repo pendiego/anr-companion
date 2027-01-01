@@ -28,6 +28,18 @@ pub fn wanted(shortcuts: &Shortcuts, game_focused: bool, capturing: bool) -> Vec
         .collect()
 }
 
+/// Whether a hotkey stays registered as it is. Released and taken again, a press under way may be lost.
+pub fn stays(action: Action, before: &[(Action, String)], after: &[(Action, String)]) -> bool {
+    before.iter().any(|old| old.0 == action && after.contains(old))
+}
+
+/// Whether the menu over a game closes, because a program that is neither ours nor a game is in front. Only once the
+/// menu was there itself (`shown`): opening it may minimise the game and bring up something else for a moment.
+pub fn left_behind(front: Option<u32>, own: u32, game: bool, shown: &mut bool) -> bool {
+    *shown |= front == Some(own);
+    *shown && !game && front.is_some_and(|pid| pid != own)
+}
+
 /// A rectangle as the system counts pixels: left, top, right and bottom.
 pub type Rect = [i32; 4];
 
@@ -123,7 +135,7 @@ mod windows_impl {
         time::Duration,
     };
 
-    use gpui::{Bounds, DisplayId, Pixels, Point, Size, Window};
+    use gpui::{Bounds, DisplayId, Pixels, Point, Window};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::{
         Win32::{
@@ -161,7 +173,7 @@ mod windows_impl {
                     GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
                     GetWindowThreadProcessId, HWND_TOPMOST, IsIconic, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
                     SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, WS_EX_LAYERED,
-                    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+                    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
                 },
             },
         },
@@ -325,33 +337,31 @@ mod windows_impl {
         super::Area { monitor: screen, game: super::covered(inside, monitor, scale, screen), scale }
     }
 
-    /// Moves one of the app's windows, and resizes it if asked, on top of the others that stay on top and without
-    /// giving it the keyboard. The window answers with messages: call it while GPUI is not busy.
-    pub fn place(window: WindowHandleRaw, origin: Point<Pixels>, new: Option<Size<Pixels>>, scale: f32) {
+    /// Moves one of the app's windows, on top of the others that stay on top and without giving it the keyboard. The
+    /// window answers with messages: call it while GPUI is not busy.
+    pub fn place(window: WindowHandleRaw, origin: Point<Pixels>, scale: f32) {
         let window = hwnd(window);
         let device = |v: Pixels| (f32::from(v) * scale).round() as i32;
-        let (mut outer, mut client, mut corner) = (RECT::default(), RECT::default(), POINT::default());
+        let (mut outer, mut corner) = (RECT::default(), POINT::default());
         // SAFETY: plain calls that fail on a window that is gone.
         unsafe {
-            if GetWindowRect(window, &mut outer).is_err()
-                || GetClientRect(window, &mut client).is_err()
-                || !ClientToScreen(window, &mut corner).as_bool()
-            {
+            if GetWindowRect(window, &mut outer).is_err() || !ClientToScreen(window, &mut corner).as_bool() {
                 return;
             }
-            // Both are of the inside; the window may have a frame around it.
+            // The origin is of the inside; the window may have a frame around it.
             let x = device(origin.x) - (corner.x - outer.left);
             let y = device(origin.y) - (corner.y - outer.top);
-            let (mut width, mut height, mut flags) = (0, 0, SWP_NOACTIVATE | SWP_NOSIZE);
-            if let Some(new) = new {
-                width = device(new.width) + (outer.right - outer.left) - client.right;
-                height = device(new.height) + (outer.bottom - outer.top) - client.bottom;
-                flags = SWP_NOACTIVATE;
-            }
-            if let Err(error) = SetWindowPos(window, Some(HWND_TOPMOST), x, y, width, height, flags) {
+            let flags = SWP_NOACTIVATE | SWP_NOSIZE;
+            if let Err(error) = SetWindowPos(window, Some(HWND_TOPMOST), x, y, 0, 0, flags) {
                 log::warn!("place window: {error}");
             }
         }
+    }
+
+    /// Whether a game's window can be over the overlay: only one that stays on top as well.
+    pub fn may_cover(window: WindowHandleRaw) -> bool {
+        // SAFETY: a plain query; a window that is gone has no style.
+        unsafe { GetWindowLongPtrW(hwnd(window), GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0 }
     }
 
     /// Puts a window back above the others that stay on top, as a borderless game may.

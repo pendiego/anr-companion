@@ -2570,3 +2570,36 @@ fn detection_manual_without_dlss() {
     assert_eq!(action(&g, Compat::Works, false), "game.install");
     assert_eq!(action(&g, Compat::Unknown, false), "games.verify");
 }
+
+#[test]
+fn the_menu_closes_when_another_program_comes_to_the_front() {
+    use anr_companion::platform::left_behind;
+    let (app, game, browser) = (1, 2, 3);
+    let mut shown = false;
+    // Opening it may minimise the game and bring up something else before the menu itself is in front.
+    for (front, playing) in [(Some(game), true), (None, false), (Some(browser), false)] {
+        assert!(!left_behind(front, app, playing, &mut shown), "{front:?}");
+    }
+    // In front, then nobody for a moment, then the game again: it stays.
+    for (front, playing) in [(Some(app), false), (None, false), (Some(game), true)] {
+        assert!(!left_behind(front, app, playing, &mut shown), "{front:?}");
+    }
+    assert!(left_behind(Some(browser), app, false, &mut shown));
+}
+
+#[test]
+fn the_menu_key_is_not_released_when_the_focus_moves() {
+    use anr_companion::{
+        hotkeys::{Action, Shortcuts},
+        platform::{stays, wanted},
+    };
+    let keys = Shortcuts::default();
+    let (playing, away) = (wanted(&keys, true, false), wanted(&keys, false, false));
+    assert!(stays(Action::OpenMenu, &playing, &away) && stays(Action::OpenMenu, &away, &playing));
+    // The overlay's key comes and goes with the game.
+    assert!(!stays(Action::ToggleHud, &playing, &away) && !stays(Action::ToggleHud, &away, &playing));
+    // Another key for the same thing, or while a new one is being typed: released.
+    let changed = Shortcuts { open_menu: "Ctrl+F10".into(), ..keys };
+    assert!(!stays(Action::OpenMenu, &playing, &wanted(&changed, true, false)));
+    assert!(!stays(Action::OpenMenu, &playing, &wanted(&changed, true, true)));
+}

@@ -8,7 +8,7 @@ use tray_icon::{
     menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
 
-use super::{Action, Failed, Instance, ShellEvent, TrayLabels};
+use super::{Action, Failed, Instance, ShellEvent, TrayLabels, stays};
 
 enum Raw {
     Hotkey(u32),
@@ -118,12 +118,20 @@ impl Shell {
             portal.bind(chord);
         }
         let Some(manager) = &self.manager else { return Failed::new() };
-        for (_, key) in self.registered.drain(..) {
-            let _ = manager.unregister(key);
-        }
+        // Only what changed: the menu's key may still be held when the focus moves.
+        self.registered.retain(|(action, key)| {
+            let kept = stays(*action, &self.wanted, &wanted);
+            if !kept {
+                let _ = manager.unregister(*key);
+            }
+            kept
+        });
         // A key that failed stays reported while it is not wanted (F11 comes and goes).
         self.failed.retain(|action| !wanted.iter().any(|w| w.0 == *action));
         for (action, name) in &wanted {
+            if self.registered.iter().any(|(held, _)| held == action) {
+                continue;
+            }
             match HotKey::from_str(name).map_err(|e| e.to_string()).and_then(|key| {
                 manager.register(key).map_err(|e| e.to_string())?;
                 Ok(key)

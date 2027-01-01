@@ -50,10 +50,8 @@ const RAISES: u8 = 4;
 struct MenuWindow {
     handle: Option<WindowHandle<Root>>,
     over_game: bool,
-    /// Over a game: on its picture, not on the monitor because the game's window is too small.
-    on_game: bool,
-    display: Option<DisplayId>,
-    area: Option<Bounds<Pixels>>,
+    /// Over a game: whether it was itself in front already.
+    shown: bool,
     generation: u64,
 }
 
@@ -140,15 +138,17 @@ fn tray_labels() -> TrayLabels {
 }
 
 impl Controller {
-    fn close_menu(&mut self, cx: &mut App) {
+    /// `back` gives a game under the menu the keyboard again.
+    fn close_menu(&mut self, back: bool, cx: &mut App) {
         let Some(menu) = self.menu.take() else { return };
         if let Some(handle) = menu.handle {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
-        self.menu_closed(menu.over_game, cx);
+        self.menu_closed(back && menu.over_game, cx);
     }
 
-    fn menu_closed(&mut self, over_game: bool, cx: &mut App) {
+    /// `to_game`: the game gets the keyboard back, and the key asked for with it. Otherwise that key is dropped.
+    fn menu_closed(&mut self, to_game: bool, cx: &mut App) {
         self.state.update(cx, |state, cx| {
             state.capturing = false;
             state.dismiss_menu = false;
@@ -157,7 +157,7 @@ impl Controller {
         let state = self.state.read(cx);
         let changed = state.current.as_ref().is_some_and(|current| state.restart_needed.contains(&current.0));
         let key = self.state.update(cx, |state, _| state.press.take());
-        if over_game && let Some(game) = self.game_window {
+        if to_game && let Some(game) = self.game_window {
             platform::restore_foreground(game);
             if let Some(key) = key.and_then(|chord| hotkeys::vk(&chord)) {
                 platform::press(key);
@@ -201,7 +201,7 @@ impl Controller {
             {
                 return;
             }
-            self.close_menu(cx);
+            self.close_menu(true, cx);
         }
         // The list says what is running, even in the background.
         self.scanned = None;
@@ -261,8 +261,7 @@ impl Controller {
         });
         self.generation += 1;
         let (me, generation) = (self.me.clone(), self.generation);
-        let (display, area) = (over.map(|over| over.0), over.map(|over| over.1));
-        self.menu = Some(MenuWindow { handle: None, over_game, on_game, display, area, generation });
+        self.menu = Some(MenuWindow { handle: None, over_game, shown: false, generation });
         cx.spawn(async move |cx| {
             let opened = opened.await;
             cx.update(|cx| {
@@ -310,32 +309,6 @@ impl Controller {
         let seen = on_screen(game, cx);
         let area = seen.map(|(_, area)| (area.monitor, area.game.unwrap_or(area.monitor)));
         HudPlacement { tip, display: seen.map(|seen| seen.0), area, size, position }
-    }
-
-    /// Keeps the menu over the game on the game's window.
-    fn sync_menu(&mut self, cx: &mut App) {
-        let Some(menu) = self.menu.as_mut().filter(|menu| menu.over_game) else { return };
-        let Some((display, area)) = on_screen(self.game_window, cx) else { return };
-        // Nothing to see of a minimised game: stay.
-        let Some(game) = area.game else { return };
-        let (bounds, on_game) = platform::menu_area(game, area.monitor);
-        // Between the game's picture and the monitor it waits for the next time it opens.
-        if on_game != menu.on_game || (menu.display, menu.area) == (Some(display), Some(bounds)) {
-            return;
-        }
-        let own = menu.handle.and_then(|handle| handle.update(cx, |_, window, _| platform::handle_of(window)).ok());
-        let Some(own) = own.flatten() else {
-            // Still opening: look again.
-            self.seen = None;
-            return;
-        };
-        // On another monitor the scale changes as the window gets there: put it in place once more.
-        if menu.display != Some(display) {
-            self.seen = None;
-        }
-        menu.area = (menu.display == Some(display)).then_some(bounds);
-        menu.display = Some(display);
-        cx.spawn(async move |_| platform::place(own, bounds.origin, Some(bounds.size), area.scale)).detach();
     }
 
     /// Puts the overlay and the tip back on top, without taking the keyboard from the game.
@@ -387,7 +360,7 @@ impl Controller {
                 window.update(cx, |_, window, _| (platform::handle_of(window), window.scale_factor()))
         {
             hud.placement = next.clone();
-            cx.spawn(async move |_| platform::place(own, origin, None, scale)).detach();
+            cx.spawn(async move |_| platform::place(own, origin, scale)).detach();
             return;
         }
         if let Some(window) = self.huds[slot].take().and_then(|h| h.handle) {
@@ -483,8 +456,7 @@ impl Controller {
             another = true;
         }
         // The game may move, change size or leave fullscreen without anything else changing.
-        let over_game = self.menu.as_ref().is_some_and(|menu| menu.over_game);
-        if self.game_window.is_some() && (over_game || playing) {
+        if playing {
             let seen = on_screen(self.game_window, cx);
             if self.seen != seen {
                 self.seen = seen;
@@ -496,13 +468,21 @@ impl Controller {
         }
         if focused && self.raises > 0 {
             self.raises -= 1;
-            self.raise_huds(cx);
+            if self.game_window.is_some_and(platform::may_cover) {
+                self.raise_huds(cx);
+            }
         }
         if focused != was_focused {
             self.state.update(cx, |state, cx| {
                 state.focused = focused;
                 cx.notify();
             });
+        }
+        // Another program came to the front: the menu goes, and the keyboard stays there.
+        let (front, own) = (front.map(|f| f.1), std::process::id());
+        let left = self.menu.as_mut().filter(|menu| menu.over_game);
+        if left.is_some_and(|menu| platform::left_behind(front, own, playing, &mut menu.shown)) {
+            self.close_menu(false, cx);
         }
     }
 
@@ -571,7 +551,6 @@ impl Controller {
             self.autostart = Some(autostart);
         }
         self.sync_huds(cx);
-        self.sync_menu(cx);
     }
 }
 
