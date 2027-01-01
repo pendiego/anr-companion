@@ -1628,6 +1628,151 @@ fn a_program_in_a_shared_folder_does_not_make_the_folder_a_game() {
     assert!(output.status.success() && said.contains("1 passed"), "{said}");
 }
 
+/// A game in the Steam library `library` of `t`.
+#[cfg(target_os = "linux")]
+fn steam_game(t: &Temp, library: &str, id: u32, name: &str) {
+    let text = format!("\"AppState\"\n{{\n\"appid\" \"{id}\"\n\"name\" \"{name}\"\n\"installdir\" \"{name}\"\n}}\n");
+    t.file(&format!("{library}/steamapps/appmanifest_{id}.acf"), text.as_bytes());
+    exe(t, &format!("{library}/steamapps/common/{name}/{name}.exe"), 10);
+}
+
+/// The list a Steam keeps of its library folders.
+#[cfg(target_os = "linux")]
+fn steam_libraries(t: &Temp, steam: &str, libraries: &[&str]) {
+    let paths = libraries.iter().enumerate().map(|(i, path)| format!("\"{i}\"\n{{\n\"path\" \"{path}\"\n}}\n"));
+    let text = format!("\"libraryfolders\"\n{{\n{}}}\n", paths.collect::<String>());
+    t.file(&format!("{steam}/steamapps/libraryfolders.vdf"), text.as_bytes());
+}
+
+/// Runs a test again with a home of its own: Steam is looked for in it.
+#[cfg(target_os = "linux")]
+fn again_at_home(test: &str, home: &std::path::Path) {
+    let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+    again.args(["--exact", test]).env("HOME", home).env("ANR_TEST_HOME", home);
+    for name in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "SNAP_USER_DATA"] {
+        again.env_remove(name);
+    }
+    let output = again.output().unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    // A name that matches no test would pass too.
+    assert!(output.status.success() && said.contains("1 passed"), "{said}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_flatpak_steam_finds_its_own_library() {
+    const DATA: &str = ".var/app/com.valvesoftware.Steam/.local/share/Steam";
+    if let Some(home) = std::env::var_os("ANR_TEST_HOME").map(PathBuf::from) {
+        let found: Vec<_> = game::discover(&[]).into_iter().map(|g| (g.name, g.root)).collect();
+        let disk = home.parent().unwrap().join("disk/steamapps/common/Disk");
+        let boxed = home.join(DATA).join("steamapps/common/Boxed");
+        let mut expected = vec![("Boxed".to_owned(), boxed), ("Disk".to_owned(), disk)];
+        let native = home.join(".local/share/Steam/steamapps/common/Native");
+        if native.is_dir() {
+            expected.push(("Native".to_owned(), native));
+        }
+        assert_eq!(found, expected);
+        return;
+    }
+    let t = Temp::new("flatpak-steam");
+    let home = t.0.join("home");
+    // As the sandbox sees them: its own folder, and a disk it was given.
+    let inside = home.join(".local/share/Steam").display().to_string();
+    let disk = t.0.join("disk").display().to_string();
+    steam_libraries(&t, &format!("home/{DATA}"), &[&inside, &disk]);
+    steam_game(&t, &format!("home/{DATA}"), 7, "Boxed");
+    steam_game(&t, "disk", 8, "Disk");
+    // Written for inside the sandbox: from outside it leads to the system's Steam, when there is one.
+    let link = home.join(".var/app/com.valvesoftware.Steam/.steam/steam");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&inside, link).unwrap();
+    again_at_home("the_flatpak_steam_finds_its_own_library", &home);
+
+    steam_libraries(&t, "home/.local/share/Steam", &[&inside]);
+    steam_game(&t, "home/.local/share/Steam", 9, "Native");
+    again_at_home("the_flatpak_steam_finds_its_own_library", &home);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_linked_game_keeps_its_proton_prefix() {
+    if let Some(home) = std::env::var_os("ANR_TEST_HOME").map(PathBuf::from) {
+        let games = game::discover(&[]);
+        let found: Vec<_> = games.iter().map(|g| (g.name.as_str(), wine::prefix(g, None))).collect();
+        let prefix = |library: PathBuf, id: u32| Some(library.join(format!("steamapps/compatdata/{id}/pfx")));
+        let (main, other) = (home.join(".local/share/Steam"), home.parent().unwrap().join("other"));
+        let expected = [("Linked", prefix(main.clone(), 7)), ("Moved", prefix(other, 9)), ("Plain", prefix(main, 8))];
+        assert_eq!(found, expected);
+        return;
+    }
+    let t = Temp::new("linked-games");
+    let home = t.0.join("home");
+    const MAIN: &str = "home/.local/share/Steam";
+    let other = t.0.join("other").display().to_string();
+    steam_libraries(&t, MAIN, &[&home.join(".local/share/Steam").display().to_string(), &other]);
+    let link = |from: &str, to: &str| {
+        let (from, to) = (t.0.join(from), t.0.join(to));
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::rename(&from, &to).unwrap();
+        std::os::unix::fs::symlink(to, from).unwrap();
+    };
+    // The game's folder on another disk, and a whole `common`.
+    steam_game(&t, MAIN, 7, "Linked");
+    link(&format!("{MAIN}/steamapps/common/Linked"), "disk/Linked");
+    steam_game(&t, MAIN, 8, "Plain");
+    steam_game(&t, "other", 9, "Moved");
+    link("other/steamapps/common", "disk/common");
+    for (library, id) in [(MAIN, 7), (MAIN, 8), ("other", 9)] {
+        t.file(&format!("{library}/steamapps/compatdata/{id}/pfx/user.reg"), b"");
+    }
+    // Left behind beside where the linked folder is now.
+    t.file("compatdata/7/pfx/user.reg", b"");
+    again_at_home("a_linked_game_keeps_its_proton_prefix", &home);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn only_our_own_appimage_is_replaced() {
+    use anr_companion::platform::own_appimage;
+    let t = Temp::new("appimage");
+    let mount = t.0.join("mount");
+    let ours = t.file("mount/usr/bin/anr-companion", b"");
+    let loose = t.file("loose/anr-companion", b"");
+    let image = PathBuf::from("/apps/Some.AppImage");
+    let own = |folder: Option<&std::path::Path>, exe: &std::path::Path| {
+        own_appimage(Some(image.clone()), folder.map(std::path::Path::to_owned), exe)
+    };
+    assert_eq!(own(Some(&mount), &ours), Some(image.clone()));
+    // Opened from inside another program's AppImage: its variables come along.
+    assert_eq!(own(Some(&mount), &loose), None);
+    assert_eq!(own(None, &ours), None);
+    assert_eq!(own(Some(std::path::Path::new("")), &ours), None);
+}
+
+#[test]
+fn library_names_are_taken_in_any_case() {
+    let t = Temp::new("any-case");
+    exe(&t, "game/game.exe", 10);
+    t.file("game/DXGI.dll", b"theirs");
+    let state = one_game(&t);
+    let game = state.game("g").unwrap();
+    assert_eq!(state.package(game, false), Some((Package::OptiScalerFull, Some("winmm.dll"))));
+
+    let ini = t.file("game/optiscaler.ini", b"[Upscalers]\n");
+    let dir = t.0.join("game");
+    assert!(game::other_optiscaler(&dir));
+    assert_eq!(state.package(game, false), Some((Package::OptiScalerAddon, None)));
+    assert_eq!(Layout::of(&dir, InstallKind::OptiScaler).opti, Some(ini));
+
+    // A failed update puts them back, however they are spelled.
+    let failed = install::replace(InstallKind::OptiScaler, &dir, None, || {
+        fs::write(dir.join("DXGI.dll"), b"half").unwrap();
+        Err(install::Error::Other("failed".into()))
+    });
+    assert!(failed.is_err());
+    assert_eq!(fs::read(dir.join("DXGI.dll")).unwrap(), b"theirs");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn the_game_page_says_why_there_is_no_overlay() {

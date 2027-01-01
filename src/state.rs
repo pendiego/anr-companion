@@ -314,7 +314,7 @@ impl AppState {
         let refused = |name: &str| {
             self.config.games.get(&game.id).is_some_and(|g| g.refused.iter().any(|r| r.eq_ignore_ascii_case(name)))
         };
-        let free = |name: &&str| !refused(name) && !game.exe_dir.join(name).exists();
+        let free = |name: &&str| !refused(name) && game::any_case(&game.exe_dir, name).is_none();
         let proxy = game::PROXIES.into_iter().find(free)?;
         Some((if beta { Package::BetaFull } else { Package::OptiScalerFull }, Some(proxy)))
     }

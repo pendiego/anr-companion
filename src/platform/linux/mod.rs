@@ -10,10 +10,11 @@ mod x11;
 
 pub use capture::Capture;
 pub use desktop::{
-    Instance, app_file, asset, exec_argument, has_tray, install_menu_entry, notify, set_autostart, single_instance,
+    Instance, app_file, asset, exec_argument, has_tray, install_menu_entry, notify, own_appimage, set_autostart,
+    single_instance,
 };
 pub use driver::{Driver, Meter, card};
-pub use launchers::{games_of, launcher_games, shortcuts};
+pub use launchers::{games_of, launcher_games, libraries, shortcuts};
 pub(super) use portal::Portal;
 pub use process::{
     environment_readable, exe_of, hidden, modules, outside, processes, variable, wine_prefix, wineserver_runs,

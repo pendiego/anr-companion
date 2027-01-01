@@ -266,9 +266,23 @@ pub fn entry(exe_dir: &Path, kind: InstallKind) -> Option<String> {
     Some(json.and_then(|j| Some(j["proxy"].as_str()?.to_owned())).unwrap_or_else(|| PROXIES[0].into()))
 }
 
+/// `name` in `dir`, however it is spelled: Wine takes `DXGI.dll` for `dxgi.dll`, and Linux keeps them apart.
+pub fn any_case(dir: &Path, name: &str) -> Option<PathBuf> {
+    let exact = dir.join(name);
+    if exact.exists() {
+        return Some(exact);
+    }
+    let mut paths = fs::read_dir(dir).ok()?.flatten().map(|entry| entry.path());
+    paths.find(|path| path.file_name().is_some_and(|found| found.eq_ignore_ascii_case(name)))
+}
+
+fn opti_ini(exe_dir: &Path) -> PathBuf {
+    any_case(exe_dir, "OptiScaler.ini").unwrap_or_else(|| exe_dir.join("OptiScaler.ini"))
+}
+
 /// Whether there is an OptiScaler here that did not come with ANR.
 pub fn other_optiscaler(exe_dir: &Path) -> bool {
-    exe_dir.join("OptiScaler.ini").is_file()
+    any_case(exe_dir, "OptiScaler.ini").is_some_and(|ini| ini.is_file())
         && !exe_dir.join(OPTI_RECORD).is_file()
         && !exe_dir.join(BETA_RECORD).is_file()
 }
@@ -402,9 +416,12 @@ pub fn discover(manual: &[(String, PathBuf, Option<PathBuf>)]) -> Vec<Game> {
     for steam in steamlocate::locate_all().unwrap_or_default() {
         #[cfg(target_os = "linux")]
         elsewhere.extend(dirs::home_dir().map(|home| crate::platform::shortcuts(&steam, &home)).unwrap_or_default());
-        let Ok(libraries) = steam.libraries() else { continue };
+        #[cfg(target_os = "linux")]
+        let libraries = dirs::home_dir().map(|home| crate::platform::libraries(&steam, &home)).unwrap_or_default();
+        #[cfg(not(target_os = "linux"))]
+        let libraries = steam.library_paths().unwrap_or_default();
         let first = games.len();
-        for library in libraries.flatten() {
+        for library in libraries.iter().filter_map(|path| steamlocate::Library::from_dir(path).ok()) {
             for app in library.apps().flatten() {
                 let name = app.name.clone().unwrap_or_else(|| app.install_dir.clone());
                 if ["Proton ", "Steam Linux Runtime", "Steamworks Common"].iter().any(|p| name.starts_with(p)) {
@@ -414,13 +431,16 @@ pub fn discover(manual: &[(String, PathBuf, Option<PathBuf>)]) -> Vec<Game> {
                     continue;
                 }
                 let root = library.resolve_app_dir(&app);
+                // From the library, not from the game: `common` or its folder may be a link to another disk.
+                let compatdata = || library.path().join(format!("steamapps/compatdata/{}", app.app_id));
+                let prefix = cfg!(target_os = "linux").then(compatdata);
                 // Processes show resolved paths, and `~/.steam` is made of links.
                 #[cfg(target_os = "linux")]
                 let root = fs::canonicalize(&root).unwrap_or(root);
                 let game = Game::inspect(Some(format!("steam:{}", app.app_id)), name, root, None, false);
                 let launch = vec![format!("steam://rungameid/{}", app.app_id)];
                 let cover = covers::of_steam(steam.path(), app.app_id);
-                games.extend(game.map(|game| Game { launch, cover, ..game }));
+                games.extend(game.map(|game| Game { launch, cover, prefix, ..game }));
             }
         }
         // Steam's cache is big: read once for all of this install's games.
@@ -477,7 +497,7 @@ impl Layout {
         let split = |base: PathBuf| Layout {
             sr: Some(base.join("dlss/anr_sr.ini")),
             fg: Some(base.join("dlssg/nr_fg.ini")),
-            opti: Some(exe_dir.join("OptiScaler.ini")),
+            opti: Some(opti_ini(exe_dir)),
             log_dirs: vec![base.join("dlss"), base.join("dlssg")],
         };
         match kind {
@@ -499,7 +519,7 @@ impl Layout {
         Layout {
             sr: None,
             fg: Some(base.join("dlssg/nr_fg.ini")),
-            opti: Some(exe_dir.join("OptiScaler.ini")),
+            opti: Some(opti_ini(exe_dir)),
             log_dirs: vec![base.join("dlssg")],
         }
     }

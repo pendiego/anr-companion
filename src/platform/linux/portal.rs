@@ -58,7 +58,10 @@ fn trigger(chord: &str) -> String {
 
 async fn listen(chords: &Receiver<String>, pressed: &impl Fn()) -> ashpd::Result<()> {
     let Ok(mut chord) = chords.recv() else { return Ok(()) };
-    ashpd::register_host_app(AppID::try_from(APP_ID.to_owned())?).await?;
+    // An older portal has nothing to register with, and may still take the shortcut.
+    if let Err(error) = ashpd::register_host_app(AppID::try_from(APP_ID.to_owned())?).await {
+        log::warn!("global shortcuts: could not register with the portal: {error}");
+    }
     let portal = GlobalShortcuts::new().await?;
     let mut activated = pin!(portal.receive_activated().await?);
     loop {

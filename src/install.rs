@@ -378,7 +378,8 @@ pub fn replace(
         InstallKind::Standalone => vec![exe_dir.join("_nvngx.dll"), exe_dir.join("anr")],
         // OptiScaler loads under one of these names.
         InstallKind::OptiScaler | InstallKind::BetaOptiScaler => {
-            ["OptiScaler", "dxgi.dll", "winmm.dll", "version.dll"].map(|f| exe_dir.join(f)).to_vec()
+            let names = ["OptiScaler", "dxgi.dll", "winmm.dll", "version.dll"];
+            names.iter().filter_map(|name| game::any_case(exe_dir, name)).collect()
         }
         // `<add-on>/dlss/anr_sr.ini`, or `<add-on>/dlssg/nr_fg.ini`
         InstallKind::OptiScalerAddon | InstallKind::BetaAddon => {

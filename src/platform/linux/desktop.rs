@@ -70,14 +70,23 @@ fn flatpak() -> bool {
     std::env::var_os("ANR_COMPANION_PACKAGE").is_some_and(|package| package == "flatpak")
 }
 
+/// The AppImage this program is, by what its runtime sets: the file and the folder it is mounted on. A program opened
+/// from inside another AppImage inherits both, and must not take that file for its own.
+pub fn own_appimage(image: Option<PathBuf>, folder: Option<PathBuf>, exe: &Path) -> Option<PathBuf> {
+    let folder = fs::canonicalize(folder?).ok()?;
+    image.filter(|_| exe.starts_with(folder))
+}
+
+fn appimage() -> Option<PathBuf> {
+    let var = |name| std::env::var_os(name).map(PathBuf::from);
+    own_appimage(var("APPIMAGE"), var("APPDIR"), &std::env::current_exe().ok()?)
+}
+
 /// The file that was started: the AppImage, not what it unpacked. Asked first thing, because an update renames the
 /// file and the system would then answer with the old one.
 pub fn app_file() -> io::Result<PathBuf> {
     static FILE: OnceLock<Option<PathBuf>> = OnceLock::new();
-    let file = FILE.get_or_init(|| {
-        let image = std::env::var_os("APPIMAGE").map(PathBuf::from);
-        image.or_else(|| std::env::current_exe().ok())
-    });
+    let file = FILE.get_or_init(|| appimage().or_else(|| std::env::current_exe().ok()));
     file.clone().ok_or_else(|| io::ErrorKind::NotFound.into())
 }
 
@@ -85,7 +94,7 @@ pub fn app_file() -> io::Result<PathBuf> {
 pub fn asset() -> Option<&'static str> {
     if flatpak() {
         None
-    } else if std::env::var_os("APPIMAGE").is_some() {
+    } else if appimage().is_some() {
         Some("anr-companion-linux-x86_64.AppImage")
     } else {
         Some("anr-companion-linux-x86_64")

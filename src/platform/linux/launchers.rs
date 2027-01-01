@@ -228,9 +228,26 @@ pub fn games_of(home: &Path, config: &Path, data: &Path) -> Vec<Game> {
     games
 }
 
+/// `Some` when these are the files of the Flatpak's Steam, which has its own names for them. Its `.steam` links are
+/// written for inside the sandbox, and from outside may lead to the system's Steam.
+fn sandbox(steam: &SteamDir, home: &Path) -> Option<&'static str> {
+    let named = steam.path().components().any(|part| part.as_os_str() == STEAM);
+    let real = |path: &Path| fs::canonicalize(path).ok();
+    (named && real(steam.path()) != real(&home.join(".local/share/Steam"))).then_some(STEAM)
+}
+
+/// The library folders of a Steam, where they are for everybody else.
+pub fn libraries(steam: &SteamDir, home: &Path) -> Vec<PathBuf> {
+    let paths = steam.library_paths().unwrap_or_default();
+    match sandbox(steam, home) {
+        Some(app) => paths.iter().map(|path| outside(app, home, path)).collect(),
+        None => paths,
+    }
+}
+
 /// The Windows games somebody added to Steam by hand.
 pub fn shortcuts(steam: &SteamDir, home: &Path) -> Vec<Game> {
-    let app = steam.path().components().any(|part| part.as_os_str() == STEAM).then_some(STEAM);
+    let app = sandbox(steam, home);
     let place = Place { app, home, config: PathBuf::new(), data: PathBuf::new() };
     let game = |shortcut: steamlocate::Shortcut| {
         let exe = place.path(shortcut.executable.trim_matches('"'));
