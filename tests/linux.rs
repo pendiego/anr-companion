@@ -133,6 +133,12 @@ fn the_overlay_and_the_menu_work_over_a_wine_game() {
     };
     // With its first numbers the overlay gets another window. The other one there is a tip, at the bottom.
     std::thread::sleep(Duration::from_secs(1));
+    // Wine may put another window in the first one's place within a few seconds: read it again after the waits.
+    let (window, _) = wait_for("game still in front", || platform::foreground().filter(|front| front.1 == pid));
+    if window != first_window {
+        println!("the game's window changed: {first_window} -> {window}");
+    }
+    let first_window = window;
     // The game is in a window: the overlay goes in the corner of its picture, not of the screen.
     let picture = inside(first_window);
     assert!(picture != [0, 0, 1280, 800], "notepad is not in a window");
