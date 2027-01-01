@@ -114,7 +114,7 @@ The in-game menu opens as a side panel. Select **All settings** for the full men
 
 Change the keys in **Shortcuts**. In **Overlay**, choose the position, size, metrics and style.
 **Minimal** shows FPS or, if unavailable, ANR cost in milliseconds. **Pill** adds the multiplier, 1% low and ANR cost.
-**Card** shows all the metrics. If your selection leaves the pill or card empty, it shows the same number as Minimal.
+**Card** shows every metric you selected. If your selection leaves the pill or card empty, it shows the same number as Minimal.
 **Hidden** hides the overlay until you change the style or press the overlay key.
 
 ![The Witcher 3 at sunset with the overlay in the upper right showing 150 FPS, 75 real FPS, 2X frame generation and 1.9 ms ANR cost](docs/overlay.webp)
