@@ -1539,3 +1539,80 @@ fn filter_hover() {
     assert!(shades[..3].iter().all(|&v| v >= 250), "selected fill: {shades:?}");
     assert!(shades[4] > shades[3] && shades[5] == shades[4], "idle fill: {shades:?}");
 }
+
+/// The wheel moves the list with the pointer on a cover's button or on the notice, which still keep their clicks.
+#[test]
+fn library_wheel() {
+    let mut h = Harness::new("library-wheel");
+    let state = h.state(Language::En);
+    let games = (0..25).map(|i| {
+        let name = format!("Game {i:02}");
+        let game = fake_game(&h.root, &name, "standalone");
+        // Play shows a notice instead of starting anything.
+        fs::remove_file(h.root.join(name).join("game.exe")).unwrap();
+        game
+    }).collect();
+    h.cx.update(|cx| state.update(cx, |s, _| {
+        s.set_games(games);
+        for i in 0..25 {
+            s.config.games.entry(format!("test:Game {i:02}")).or_default().version = Some("v0.2.0".into());
+        }
+        s.running.insert("test:Game 00".into());
+        s.current = Some(("test:Game 00".into(), 1));
+        s.metrics = live_metrics();
+    }));
+    let mut menu = None;
+    let w = h.cx.open_window(size(px(1200.), px(800.)), |window, cx| {
+        let view = cx.new(|cx| Menu::new(state.clone(), false, window, cx));
+        menu = Some(view.clone());
+        cx.new(|cx| Root::new(view, window, cx))
+    }).unwrap().into();
+    let menu = menu.unwrap();
+    let selected = |h: &Harness| menu.read_with(&h.cx, |m, _| m.selected.clone());
+    let wheel = |h: &mut Harness, x, y, dy| {
+        h.cx.update_window(w, |_, window, cx| {
+            let position = point(px(x), px(y));
+            window.dispatch_event(gpui::MouseMoveEvent { position, ..Default::default() }.to_platform_input(), cx);
+            window.dispatch_event(gpui::ScrollEvent {
+                position, delta: gpui::ScrollDelta::Pixels(point(px(0.), px(dy))),
+                modifiers: Default::default(), touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
+            }.to_platform_input(), cx);
+        }).unwrap();
+        h.keys(w, &[]);
+    };
+    // Watch the third column, away from the pointer, live numbers, new cover and the shadow of the notice.
+    let strip = |h: &mut Harness| {
+        h.keys(w, &[]);
+        let image = h.cx.capture_screenshot(w).unwrap();
+        let scale = image.width() / 1200;
+        (190..700).map(|y| image.get_pixel(450 * scale, y * scale)[0]).collect::<Vec<_>>()
+    };
+    h.keys(w, &[]);
+    let start = strip(&mut h);
+    wheel(&mut h, 300., 280., -90.);
+    let moved = strip(&mut h);
+    assert!(moved != start, "wheel blocked over cover");
+    wheel(&mut h, 300., 280., 90.);
+    assert!(strip(&mut h) == start);
+    wheel(&mut h, 300., 395., -90.);
+    let over_button = strip(&mut h) == moved;
+    wheel(&mut h, 300., 280., 90.);
+    click(&mut h, w, point(px(300.), px(395.)));
+    h.shot("wheel-notice", w);
+    assert_eq!(selected(&h), None);
+    wheel(&mut h, 600., 756., -90.);
+    let over_note = strip(&mut h) == moved;
+    assert!(over_button && over_note, "scroll over button={over_button}, notice={over_note}");
+    h.cx.update(|cx| state.update(cx, |s, cx| {
+        s.metrics.fps_shown = Some(99.);
+        s.games[1].cover = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/horizon.jpg"));
+        cx.notify();
+    }));
+    h.shot("wheel-updated", w);
+    assert!(strip(&mut h) == moved, "list jumped on refresh");
+    wheel(&mut h, 100., 300., -5000.);
+    h.shot("wheel-end", w);
+    click(&mut h, w, point(px(100.), px(600.)));
+    assert_eq!(selected(&h).as_deref(), Some("test:Game 24"));
+}

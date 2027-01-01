@@ -484,7 +484,7 @@ impl Menu {
             .when(wrong, |d| d.bg(theme::TEXT).text_color(theme::INK))
             .shadow(vec![gpui::BoxShadow::new(px(0.), px(4.), gpui::hsla(0., 0., 0., 0.4)).blur_radius(px(14.))]);
         Some(div().absolute().left_0().right_0().bottom(px(20.)).px(px(MARGIN)).flex().justify_center().child(
-            pill.id("note").role(gpui::Role::Alert).occlude().on_click(cx.listener(|menu, _, _, cx| {
+            pill.id("note").role(gpui::Role::Alert).block_mouse_except_scroll().on_click(cx.listener(|menu, _, _, cx| {
                 menu.note = None;
                 cx.notify();
             })),

@@ -569,7 +569,7 @@ impl Menu {
                             .bottom(px(9.))
                             .flex()
                             .flex_col()
-                            .occlude()
+                            .block_mouse_except_scroll()
                             .child(button),
                     ),
             )
