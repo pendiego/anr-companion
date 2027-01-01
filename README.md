@@ -101,7 +101,7 @@ Select **Borderless Window** in the game's display settings, or the overlay cann
 
 The menu over the game starts as a panel at the side. **All settings** opens the rest.
 
-Change the keys in **Shortcuts**, and the look, position, size, and metrics in **Overlay**. There are three looks: **Minimal** is only the FPS, **Pill** adds the multiplier, 1% low and ANR cost, and **Card** has everything. **Hidden** stays until you change it or press the key.
+Change the keys in **Shortcuts**, and the look, position, size, and metrics in **Overlay**. There are three looks: **Minimal** shows FPS or, when FPS is unavailable, ANR cost in milliseconds. **Pill** adds the multiplier and 1% low. **Card** has everything. If your selection would leave the pill or card empty, it shows the same number as Minimal. **Hidden** stays until you change it or press the key.
 
 ![Overlay preview with sample FPS, frame generation multiplier, and ANR cost in the upper-right corner](docs/overlay.webp)
 

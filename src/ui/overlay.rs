@@ -249,7 +249,8 @@ impl Menu {
             // The resolution, the chart and the card's load only fit there.
             .when(cfg.style != HudStyle::Card, |d| d.child(widgets::hint(t!("overlay.metrics_help").into_owned())));
 
-        let controls = div().flex().flex_col().gap(px(12.)).child(appearance).child(metrics);
+        let controls = div().flex().flex_col().gap(px(12.)).child(appearance)
+            .when(cfg.style != HudStyle::Minimal, |d| d.child(metrics));
         let body = div().id("overlay-body").flex_1().min_h_0().flex().gap(px(16.));
         let body = if wide {
             body.child(preview)

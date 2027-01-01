@@ -166,10 +166,11 @@ impl Reading {
 }
 
 /// The number that matters most: the FPS, or what ANR costs when it does not know the FPS.
-fn headline(m: &Metrics, cfg: &Hud, sizes: [f32; 2]) -> Option<Reading> {
+fn headline(m: &Metrics, cfg: &Hud, sizes: [f32; 2], alone: bool) -> Option<Reading> {
+    let show_fps = cfg.style == HudStyle::Minimal || cfg.fps || (alone && !cfg.cost);
     let (value, unit) = match m.fps() {
-        Some(fps) if cfg.fps => (format!("{fps:.0}"), "FPS"),
-        _ if cfg.cost => (number(m.anr_ms(), 1), "ms"),
+        Some(fps) if show_fps => (format!("{fps:.0}"), "FPS"),
+        _ if cfg.cost || alone => (number(m.anr_ms(), 1), "ms"),
         _ => return None,
     };
     // A card keeps its width whatever the number does.
@@ -288,6 +289,10 @@ fn shows_chart(m: &Metrics, cfg: &Hud) -> bool {
     cfg.chart && m.history.len() > 1
 }
 
+fn card_head(m: &Metrics, cfg: &Hud, no_rows: bool) -> Option<Reading> {
+    headline(m, cfg, BIG, no_rows && !shows_chart(m, cfg) && origin(m, cfg).is_none())
+}
+
 const BIG: [f32; 2] = [44., 11.];
 
 /// The time of a recording, beside the numbers.
@@ -302,15 +307,15 @@ fn unscaled_size(m: &Metrics, cfg: &Hud, now: Instant, cx: &App) -> (f32, f32) {
     let recording = m.recording_since.is_some();
     match cfg.style {
         HudStyle::Minimal => {
-            let mut width = 20. + headline(m, cfg, [15., 9.]).map_or(0., |h| h.width(cx));
+            let mut width = 20. + headline(m, cfg, [15., 9.], true).map_or(0., |h| h.width(cx));
             if recording {
                 width += recording_width(12., cx) + 8.;
             }
             (width, 28.)
         }
         HudStyle::Pill => {
-            let head = headline(m, cfg, [20., 10.]);
             let details = details(m, cfg);
+            let head = headline(m, cfg, [20., 10.], details.is_empty() && m.recording_since.is_none());
             // The line between the two.
             let line = if head.is_some() && !details.is_empty() { 1. + GAP } else { 0. };
             let mut widths: Vec<f32> = head.iter().chain(&details).map(|reading| reading.width(cx)).collect();
@@ -320,7 +325,7 @@ fn unscaled_size(m: &Metrics, cfg: &Hud, now: Instant, cx: &App) -> (f32, f32) {
         }
         HudStyle::Card => {
             let rows = cells(m, cfg, now).len().div_ceil(2);
-            let head = headline(m, cfg, BIG).is_some() || origin(m, cfg).is_some();
+            let head = card_head(m, cfg, rows == 0).is_some() || origin(m, cfg).is_some();
             let blocks = [(head, 46.), (shows_chart(m, cfg), CHART), (rows > 0, 1.)];
             let mut heights: Vec<f32> = blocks.into_iter().filter(|b| b.0).map(|b| b.1).collect();
             heights.extend((0..rows).map(|_| 36.));
@@ -396,12 +401,12 @@ pub fn hud(m: &Metrics, cfg: &Hud, now: Instant, cx: &App) -> Div {
                 .items_center()
                 .gap(s(8.))
                 .px(s(10.))
-                .children(headline(m, cfg, [15., 9.]).map(|reading| reading.draw(accent, scale, cx)))
+                .children(headline(m, cfg, [15., 9.], true).map(|reading| reading.draw(accent, scale, cx)))
                 .children(m.recording_since.map(|since| recording(since, now, 12., scale))),
         ),
         HudStyle::Pill => {
             let details = details(m, cfg);
-            let head = headline(m, cfg, [20., 10.]);
+            let head = headline(m, cfg, [20., 10.], details.is_empty() && m.recording_since.is_none());
             let line = head.is_some() && !details.is_empty();
             glass(size, half, opacity).child(
                 div()
@@ -424,7 +429,8 @@ pub fn hud(m: &Metrics, cfg: &Hud, now: Instant, cx: &App) -> Div {
                 let second = cells.next().map_or_else(|| div().flex_1(), cell);
                 rows.push(div().flex().gap(s(GAP)).child(cell(first)).child(second).into_any_element());
             }
-            let head = performance(headline(m, cfg, BIG), origin(m, cfg), accent, scale, cx);
+            let head = card_head(m, cfg, rows.is_empty());
+            let head = performance(head, origin(m, cfg), accent, scale, cx);
             glass(size, 24. * scale, opacity).child(
                 div()
                     .size_full()
@@ -498,7 +504,7 @@ pub(super) fn live(m: &Metrics, accent: Rgba, cx: &App) -> Div {
         None if m.fps().is_some() => "FPS".into(),
         None => "ms".into(),
     };
-    let headline = headline(m, &all, BIG).map(|reading| Reading { unit, ..reading });
+    let headline = headline(m, &all, BIG, false).map(|reading| Reading { unit, ..reading });
     widgets::surface(20.)
         .flex_none()
         .p(px(14.))

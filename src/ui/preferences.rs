@@ -109,8 +109,11 @@ impl Menu {
                     .on_click(move |_, _, cx| cx.open_with_system(&sent))
             })
             .dim(!any);
+            let header = gpui::StyleRefinement::default().text_color(theme::TEXT);
+            let reports = TextView::markdown("reports", report::explained(&rust_i18n::locale()))
+                .style(gpui_component::text::TextViewStyle::default().table_head(header));
             styled(dialog, 600., t!("preferences.reports").into_owned())
-                .child(TextView::markdown("reports", report::explained(&rust_i18n::locale())))
+                .child(reports)
                 .footer(widgets::buttons().child(open).child(close(cx)))
         });
     }

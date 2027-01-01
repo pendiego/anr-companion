@@ -409,6 +409,11 @@ fn screens() {
             menu.go(Page::Overlay, cx)
         });
 
+        h.cx.update(|cx| state.update(cx, |state, _| state.config.hud.style = HudStyle::Minimal));
+        h.menu(&format!("{lang}-overlay-minimal"), &state, (880., 600.), false, |menu, _, cx| {
+            menu.go(Page::Overlay, cx)
+        });
+
         let data = live_metrics();
         let mut recording = data.clone();
         recording.recording_since = Some(Instant::now());
@@ -438,6 +443,18 @@ fn screens() {
         for (style, style_name) in
             [(HudStyle::Minimal, "minimal"), (HudStyle::Pill, "pill"), (HudStyle::Card, "card")]
         {
+            let cfg = anr_companion::config::Hud {
+                style, fps: false, cost: false, multiplier: false, resolution: false, gpu: false, chart: false,
+                ..Default::default()
+            };
+            let mut sample = live_metrics();
+            for case in ["off", "no-fps"] {
+                let size = h.cx.update(|cx| hud::hud_size(&sample, &cfg, Instant::now(), cx));
+                assert!(size.width > px(28.) && (style != HudStyle::Card || size.height > px(32.)));
+                h.hud(&format!("{lang}-hud-{style_name}-{case}"), &sample, cfg, 0);
+                sample.fps_real = None;
+                sample.fps_shown = None;
+            }
             for (case, metrics) in &cases {
                 for (color, on) in [(0xffffff, "white"), (0x000000, "black")] {
                     let cfg = anr_companion::config::Hud { style, ..Default::default() };
