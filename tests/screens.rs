@@ -1149,3 +1149,16 @@ fn tip_returns_after_uninstall() {
     h.cx.update(|cx| assert_eq!(menu.read(cx).fg_tip.map(|t| t.0), Some(gpu::FrameGeneration::Single)));
     h.cx.update_window(window.into(), |_, window, _| window.remove_window()).unwrap();
 }
+
+#[test]
+fn live_adjustment() {
+    let mut h = Harness::new("live-adjustment");
+    for language in [Language::PtBr, Language::En] {
+        let state = h.state(language);
+        state_running(&mut h, &state);
+        h.cx.update(|cx| state.update(cx, |s, _| {
+            s.current = Some(("test:Hogwarts Legacy".into(), 1));
+        }));
+        h.menu(&format!("{}-live-adjustment", language.locale()), &state, (880., 600.), true, |_, _, _| {});
+    }
+}

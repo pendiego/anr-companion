@@ -121,6 +121,11 @@ Change the keys in **Shortcuts**. In **Overlay**, choose the position, size, met
 
 The numbers come from ANR's logs. The FPS with frame generation is calculated: the real FPS times the multiplier. With frame generation alone, as in ANR 1.0, ANR reports the FPS only every 10 seconds.
 
+With ANR active, select **Adjust live** in the in-game panel to open the OptiScaler menu. Look for **Override DLSSG Ratio**.
+Depending on the game, you can change the multiplier immediately, up to the limit in effect when the game started.
+Feature and multiplier changes made in ANR Companion take effect after you restart the game.
+The button requires OptiScaler and a menu shortcut. You can change the default key, **Insert**, in **Shortcuts**.
+
 ## Fix a problem
 
 The game's page tells you why ANR is not running, and which driver settings get in its way. If ANR is in the wrong folder or the game refuses it, the app repairs it after you close the game. In a game with an anti-cheat, or one only played online, it changes nothing until you select **Fix**.

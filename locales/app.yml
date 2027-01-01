@@ -1244,3 +1244,9 @@ quick.capture:
 quick.everything:
   en: "All settings"
   pt-BR: "Todos os ajustes"
+quick.live:
+  en: "Adjust live"
+  pt-BR: "Ajuste ao vivo"
+quick.live_help:
+  en: "Features and multiplier changes here apply after a restart. In OptiScaler, the multiplier can change right away."
+  pt-BR: "Aqui, recursos e multiplicador valem ao reiniciar o jogo. No OptiScaler, o multiplicador pode mudar na hora."

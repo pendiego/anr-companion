@@ -23,7 +23,7 @@ fn small(text: String) -> Div {
 }
 
 impl Menu {
-    pub(super) fn quick_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn quick_panel(&mut self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.read(cx);
         let Some(game) = self.selected.as_ref().and_then(|id| state.game(id)).cloned() else { return div() };
         let version = state.config.games.get(&game.id).and_then(|known| known.version.clone());
@@ -67,8 +67,12 @@ impl Menu {
                     .on_click(cx.listener(|menu, _, window, cx| menu.dismiss(window, cx)))
             }));
 
+        let mut metrics = metrics;
+        if compact {
+            metrics.history.clear();
+        }
         let performance = if metrics.has_data() {
-            hud::live(&metrics, accent, cx).into_any_element()
+            hud::live(&metrics, accent, cx).when(compact, |d| d.p(px(7.)).gap(px(4.))).into_any_element()
         } else {
             let reason = metrics.warning.as_ref().map_or_else(
                 || t!("hud.waiting").into_owned(),
@@ -79,8 +83,32 @@ impl Menu {
 
         let fields: Vec<&'static Field> = game::fields(game.kind).filter(|field| field.suits(vendor)).collect();
         let features = div().flex_none().flex().gap(px(8.)).children(
-            fields.iter().filter(|field| field.group == Group::Features).map(|field| self.tile(&game.id, field, cx)),
+            fields.iter()
+                .filter(|field| field.group == Group::Features).map(|field| self.tile(&game.id, field, compact, cx)),
         );
+        let press = |action: Action, icon: IconName, label: &str, key: &str, cx: &mut Context<Self>| {
+            let chord = key.to_owned();
+            let live = action == Action::OptiMenu;
+            widgets::plate(action.id(), false, if live { 28. } else { 44. }, cx, |button| {
+                button
+                    .when(!live, |b| b.w_full())
+                    .when(live, |b| b.px(px(10.)))
+                    .text_size(px(12.))
+                    .icon(icon)
+                    .labelled(12., t!(label).into_owned())
+                    .child(small(key.to_owned()))
+                    .on_click(cx.listener(move |menu, _, window, cx| {
+                        // ANR only listens to its keys, and only while the game has the keyboard.
+                        menu.state.update(cx, |state, _| state.press = Some(chord.clone()));
+                        menu.dismiss(window, cx);
+                    }))
+            })
+        };
+        let live = active && game.kind.is_optiscaler() && !shortcuts.opti_menu.is_empty();
+        let mut adjust = live.then(|| {
+            press(Action::OptiMenu, IconName::SlidersHorizontal, "quick.live", &shortcuts.opti_menu, cx)
+        });
+
         let limit = fields.iter().find(|field| matches!(field.id, "multiplier" | "max_generated")).and_then(|field| {
             let Control::Choice(options) = field.control else { return None };
             let now = self.values.get(field.id).and_then(|value| value.as_deref());
@@ -99,27 +127,13 @@ impl Menu {
                 let _ = menu.update(cx, |menu, cx| menu.write(&id, field, value, cx));
             };
             let picker = widgets::segmented("limit", &options, now, true, pick, &self.liquid("limit"), cx);
-            Some(self.choice(widgets::tr(&format!("field.{}.label", field.id)), picker))
+            let label = small(widgets::tr(&format!("field.{}.label", field.id)));
+            let row = div().flex().items_center().justify_between().child(label).children(adjust.take());
+            Some(div().flex_none().flex().flex_col().gap(px(4.)).child(row).child(picker))
         });
         let style = self.style_picker("quick-style", cx);
         let style = self.choice(t!("quick.overlay").into_owned(), style);
 
-        let press = |action: Action, icon: IconName, label: &str, key: &str, cx: &mut Context<Self>| {
-            let chord = key.to_owned();
-            div().flex_1().min_w_0().flex().flex_col().child(widgets::plate(action.id(), false, 44., cx, |button| {
-                button
-                    .w_full()
-                    .text_size(px(12.))
-                    .icon(icon)
-                    .labelled(12., t!(label).into_owned())
-                    .child(small(key.to_owned()))
-                    .on_click(cx.listener(move |menu, _, window, cx| {
-                        // ANR only listens to its keys, and only while the game has the keyboard.
-                        menu.state.update(cx, |state, _| state.press = Some(chord.clone()));
-                        menu.dismiss(window, cx);
-                    }))
-            }))
-        };
         let (icon, record) = match metrics.recording_since {
             Some(_) => (IconName::Square, "quick.stop"),
             None => (IconName::CircleDot, "action.record"),
@@ -131,7 +145,9 @@ impl Menu {
         let actions = div().flex_none().flex().gap(px(8.)).children(
             keys.into_iter()
                 .filter(|(.., key)| active && !key.is_empty())
-                .map(|(action, icon, label, key)| press(action, icon, label, key, cx)),
+                .map(|(action, icon, label, key)| {
+                    div().flex_1().min_w_0().flex().flex_col().child(press(action, icon, label, key, cx))
+                }),
         );
         let everything = widgets::plate("everything", true, 44., cx, |button| {
             button
@@ -145,7 +161,7 @@ impl Menu {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(px(if compact { 6. } else { 12. }))
             .child(header)
             .child(
                 div()
@@ -155,12 +171,13 @@ impl Menu {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap(px(12.))
+                    .gap(px(if compact { 6. } else { 12. }))
                     .child(performance)
                     .child(features)
                     .children(limit)
+                    .children(adjust)
                     .child(style)
-                    .child(small(t!("quick.restart").into_owned()))
+                    .child(small(t!(if live { "quick.live_help" } else { "quick.restart" }).into_owned()))
                     .when(!here, |d| d.child(small(t!("quick.overlay_off").into_owned()))),
             )
             .child(actions)
@@ -172,7 +189,7 @@ impl Menu {
     }
 
     /// One thing ANR does, as a button that turns it on and off.
-    fn tile(&self, id: &str, field: &'static Field, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn tile(&self, id: &str, field: &'static Field, compact: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let on = self.is_on(field);
         let name = widgets::tr(&format!("field.{}.label", field.id));
         let state = t!(if on { "quick.on" } else { "quick.off" }).into_owned();
@@ -181,8 +198,8 @@ impl Menu {
         tile.id(field.id)
             .flex_1()
             .min_w_0()
-            .h(px(84.))
-            .p(px(12.))
+            .h(px(if compact { 66. } else { 84. }))
+            .p(px(if compact { 7. } else { 12. }))
             .flex()
             .flex_col()
             .justify_between()

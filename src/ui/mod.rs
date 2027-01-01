@@ -564,7 +564,7 @@ impl Render for Menu {
         };
         let content = ((open - 0.35) / 0.55).clamp(0., 1.);
         let page = if self.quick {
-            self.quick_panel(cx).into_any_element()
+            self.quick_panel(window.bounds().size.height < px(710.), cx).into_any_element()
         } else {
             match self.page {
                 Page::Games if self.selected.is_some() => self.game_page(window, cx),
