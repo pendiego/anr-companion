@@ -80,7 +80,7 @@ pub fn next(state: &Entity<AppState>, cx: &mut App) {
     let closed = || s.games.iter().map(|g| &g.id).filter(|id| !s.running.contains(*id) && !s.update_failed.contains(*id));
     if let Some(id) = closed().find(|id| s.repairs_itself(id) && s.repair(id).is_some()).cloned() {
         repair(state, id, cx);
-    } else if let Some(id) = closed().find(|id| s.outdated(id).is_some()).cloned() {
+    } else if let Some(id) = s.next_update().map(str::to_owned) {
         start(state, id, cx);
     }
 }

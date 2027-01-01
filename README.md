@@ -133,7 +133,7 @@ Still stuck? [Tell us about it](https://github.com/pendiego/anr-companion/issues
 ## Updates and safety
 
 - **Official files only:** ANR comes from [its own releases](https://github.com/apex-compute/ANR/releases), is checked against `SHA256SUMS.txt`, and goes in with the official scripts.
-- **ANR updates:** They wait for the game to close and keep your settings. If one fails, the previous files come back.
+- **ANR updates:** They wait for the game to close and keep your settings. In a game with an anti-cheat, or one only played online, nothing is updated until you select **Update**. If one fails, the previous files come back.
 - **App updates:** The app updates itself from [this repository](https://github.com/pendiego/anr-companion/releases). The new version runs after a restart. With the Flatpak, download the new one.
 - **Error reports are optional:** They stay off until you turn on **Send error reports**, and the app works the same without them. [See what is sent, where it goes and how to read your own reports](docs/error-reports.md).
 - **Your driver:** The app only reads its settings and never changes them.

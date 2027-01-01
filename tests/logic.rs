@@ -1076,6 +1076,29 @@ fn updates_keep_settings_and_undo_failures() {
 }
 
 #[test]
+fn a_game_with_a_risk_is_not_updated_on_its_own() {
+    let t = Temp::new("due-risk");
+    let ids = ["a-guarded", "b-online", "c-single"];
+    for id in ids {
+        exe(&t, &format!("{id}/game.exe"), 10);
+        t.fixture(&format!("{id}/anr/anr.ini"), "anr.ini");
+    }
+    let mut state = AppState::new(t.0.join("config.toml"));
+    let game = |id: &str| Game::inspect(Some(id.into()), id.into(), t.0.join(id), None, true).unwrap();
+    state.set_games(ids.map(game).into());
+    state.latest = Latest::Ready(install::Release { tag: "v2".into(), files: String::new() }.into());
+    (state.games[0].anti_cheat, state.games[1].play) = (true, Some(Play::Online));
+    assert!(ids.iter().all(|id| state.outdated(id) == Some("v2")), "the button is still there");
+    // The ones that wait for the user do not hold up the next.
+    assert_eq!(state.next_update(), Some("c-single"));
+    state.running.insert("c-single".into());
+    assert_eq!(state.next_update(), None);
+    state.running.clear();
+    state.update_failed.insert("c-single".into());
+    assert_eq!(state.next_update(), None);
+}
+
+#[test]
 fn updates_are_due_only_where_anr_is_older() {
     let t = Temp::new("due");
     exe(&t, "old/game.exe", 10);
@@ -2239,6 +2262,28 @@ fn appinfo_shard(apps: &[(u32, &[u32])]) -> Vec<u8> {
 }
 
 #[test]
+fn the_newest_steam_cache_wins() {
+    let t = Temp::new("appinfo-both");
+    let shard = format!("appcache/appinfo/appinfo_{:02x}.vdf", steam::shard(10));
+    let whole = t.file("appcache/appinfo.vdf", &appinfo(&[(10, &[2]), (20, &[1])], true));
+    let shard = t.file(&shard, &appinfo_shard(&[(10, &[2, 36])]));
+    let written = |path: &std::path::Path, seconds: u64| {
+        let time = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+        fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
+    };
+    let read = || {
+        let found = steam::read(&t.0, &HashSet::from([10, 20]));
+        [10, 20].map(|app| found.get(&app).and_then(|info| info.play))
+    };
+    // Each app is taken from the file written last, of the ones that have it.
+    written(&whole, 1000);
+    written(&shard, 2000);
+    assert_eq!(read(), [Some(Play::Both), Some(Play::Online)]);
+    written(&whole, 3000);
+    assert_eq!(read(), [Some(Play::Single), Some(Play::Online)]);
+}
+
+#[test]
 fn steam_cache_tells_how_a_game_is_played() {
     let apps: [(u32, &[u32]); 6] = [
         (10, &[2]),
@@ -2353,6 +2398,10 @@ fn anti_cheats_are_named_by_their_files_and_by_the_list() {
     assert_eq!(risk::listed(Some(730), "Counter-Strike 2"), ["VAC"]);
     // Another id is another game, even under the same name.
     assert!(risk::listed(Some(7), "Elden Ring").is_empty());
+    // Seen loose in a game's folder, away from their own.
+    for file in ["ace-base.sys", "ace-core.sys", "ace-base64.dll"] {
+        assert_eq!(risk::of_file(file, false), Some("Anti-Cheat Expert"), "{file}");
+    }
     // An overlay watches nothing, though the source lists it with the anti-cheats.
     assert_eq!(risk::listed(Some(2215430), "Ghost of Tsushima Director's Cut"), [""; 0]);
     assert_eq!(risk::listed(Some(2698870), "Midnight Murder Club"), [""; 0]);

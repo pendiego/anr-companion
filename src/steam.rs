@@ -47,18 +47,22 @@ pub fn shard(app: u32) -> u8 {
 pub fn read(steam: &Path, apps: &HashSet<u32>) -> HashMap<u32, Info> {
     let mut found = HashMap::new();
     let cache = steam.join("appcache");
-    // Steam deletes it once it is moved into the shards, so one still there goes first. An old or empty one, as other
-    // tools leave, does not hide them.
-    read_whole(&cache.join("appinfo.vdf"), apps, &mut found);
+    let whole = cache.join("appinfo.vdf");
+    read_whole(&whole, apps, &mut found);
+    let written = |path: &Path| path.metadata().and_then(|file| file.modified()).ok();
     let mut shards: HashMap<u8, HashSet<u32>> = HashMap::new();
-    for &app in apps.iter().filter(|app| !found.contains_key(app)) {
+    for &app in apps {
         shards.entry(shard(app)).or_default().insert(app);
     }
-    for (index, apps) in shards {
+    for (index, mut apps) in shards {
         let dir = cache.join("appinfo");
         let mut path = dir.join(format!("appinfo_{index:02x}.vdf"));
         if !path.is_file() {
             path = dir.join(format!("appinfo_{index:02X}.vdf"));
+        }
+        // For an app in both, the file written last counts: an old one may stay behind.
+        if written(&path) <= written(&whole) {
+            apps.retain(|app| !found.contains_key(app));
         }
         read_shard(&path, &apps, &mut found);
     }

@@ -346,10 +346,16 @@ impl AppState {
         Some(Plan { install, remove })
     }
 
-    /// Whether the app may repair a game on its own. Where installing asks to accept a risk, the user decides.
+    /// Whether the app may repair or update a game on its own. Where installing has a risk to accept, the user decides.
     pub fn repairs_itself(&self, id: &str) -> bool {
         let safe = self.game(id).is_some_and(|g| !g.needs_confirmation());
         self.config.auto_update && safe && !self.update_failed.contains(id)
+    }
+
+    /// The closed game to bring up to date on its own.
+    pub fn next_update(&self) -> Option<&str> {
+        let mut closed = self.games.iter().map(|g| g.id.as_str()).filter(|id| !self.running.contains(*id));
+        closed.find(|id| self.repairs_itself(id) && self.outdated(id).is_some())
     }
 
     /// The newest release, when this game's ANR is another one. An install made outside the app has no known

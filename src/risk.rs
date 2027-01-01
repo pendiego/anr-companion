@@ -49,6 +49,7 @@ pub fn of_file(name: &str, is_dir: bool) -> Option<&'static str> {
         };
     }
     match name {
+        "ace-base.sys" | "ace-core.sys" | "ace-base64.dll" => Some("Anti-Cheat Expert"),
         "anybrainsdk.dll" => Some("AnyBrain"),
         "blackcall.aes" | "blackcall64.aes" | "blackcat64.sys" => Some("BlackCipher"),
         "eac_server64.dll" => Some("Easy Anti-Cheat"),
