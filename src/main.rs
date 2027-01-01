@@ -480,7 +480,7 @@ impl Controller {
         }
         // Another program came to the front: the menu goes, and the keyboard stays there.
         let (front, own) = (front.map(|f| f.1), std::process::id());
-        let left = self.menu.as_mut().filter(|menu| menu.over_game);
+        let left = self.menu.as_mut().filter(|menu| menu.over_game && !Menu::picker_open());
         if left.is_some_and(|menu| platform::left_behind(front, own, playing, &mut menu.shown)) {
             self.close_menu(false, cx);
         }

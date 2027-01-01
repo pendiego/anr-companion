@@ -458,12 +458,24 @@ impl Menu {
     }
 }
 
+// A portal picker can be the foreground window of a different process.
+thread_local! {
+    static PICKERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Menu {
+    pub fn picker_open() -> bool {
+        PICKERS.get() != 0
+    }
+}
+
 /// Opens a picker for a file or a folder and hands the choice to `then`: none when the system has no picker.
 fn pick<T: 'static>(
     files: bool,
     then: impl FnOnce(&mut T, Option<PathBuf>, &mut Context<T>) + 'static,
     cx: &mut Context<T>,
 ) {
+    PICKERS.set(PICKERS.get() + 1);
     let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
         files,
         directories: !files,
@@ -471,7 +483,9 @@ fn pick<T: 'static>(
         prompt: None,
     });
     cx.spawn(async move |view, cx| {
-        let path = match paths.await {
+        let result = paths.await;
+        PICKERS.set(PICKERS.get() - 1);
+        let path = match result {
             Ok(Ok(Some(paths))) if !paths.is_empty() => paths.into_iter().next(),
             Ok(Err(error)) => {
                 log::warn!("picker: {error}");
