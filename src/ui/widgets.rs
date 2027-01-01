@@ -183,16 +183,19 @@ pub fn item(id: impl Into<gpui::ElementId>, icon: IconName, name: impl Into<Shar
 pub fn chip(id: impl Into<gpui::ElementId>, on: bool, check: bool, cx: &App) -> Button {
     let (fill, hover, text) =
         if on { (theme::TEXT, theme::TEXT, theme::INK) } else { (theme::SURFACE, theme::BORDER, theme::TEXT) };
-    let variant = ButtonCustomVariant::new(cx).foreground(text.into()).hover_foreground(text.into());
+    let variant = ButtonCustomVariant::new(cx)
+        .foreground(text.into())
+        .hover_foreground(text.into())
+        .hover(hover.into())
+        .active(hover.into());
     Button::new(id)
         .custom(variant)
         .font_weight(FontWeight::SEMIBOLD)
         .h(px(32.))
         .px(px(14.))
         .rounded(px(16.))
-        // Not the variant's: it would thin the colour out.
+        // Only the resting colour is diluted by the variant.
         .bg(fill)
-        .hover(move |chip| chip.bg(hover))
         .aria_selected(on)
         .when(on && check, |chip| chip.icon(IconName::Check))
 }

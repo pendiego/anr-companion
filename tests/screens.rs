@@ -1496,3 +1496,46 @@ fn switch_focus_ring() {
     }
     assert!(tracks[0].abs_diff(tracks[1]) < 5, "focus filled the off switch: {tracks:?}");
 }
+
+#[test]
+fn filter_hover() {
+    let mut h = Harness::new("filter-hover");
+    let state = h.state(Language::En);
+    let mut bare = fake_game(&h.root, "New game", "dlss");
+    bare.build = Some(Build::Modern);
+    let installed = fake_game(&h.root, "Installed", "standalone");
+    h.cx.update(|cx| state.update(cx, |s, _| s.set_games(vec![installed, bare])));
+    let mut shades = Vec::new();
+    for (name, filter) in [("selected", Filter::Without), ("idle", Filter::All)] {
+        let w = h.cx.open_window(size(px(1200.), px(800.)), |window, cx| {
+            let view = cx.new(|cx| Menu::new(state.clone(), false, window, cx));
+            view.update(cx, |menu, cx| menu.show(filter, cx));
+            cx.new(|cx| Root::new(view, window, cx))
+        }).unwrap().into();
+        let position = point(px(250.), px(152.));
+        for phase in ["rest", "hover", "pressed"] {
+            h.keys(w, &[]);
+            h.cx.update_window(w, |_, window, cx| {
+                let event = match phase {
+                    "hover" => gpui::MouseMoveEvent { position, ..Default::default() }.to_platform_input(),
+                    "pressed" => gpui::MouseDownEvent {
+                        position, button: gpui::MouseButton::Left, click_count: 1, ..Default::default()
+                    }.to_platform_input(),
+                    _ => return,
+                };
+                window.dispatch_event(event, cx);
+            }).unwrap();
+            h.keys(w, &[]);
+            if phase != "rest" {
+                h.shot(&format!("filter-{name}-{phase}"), w);
+            }
+            let image = h.cx.capture_screenshot(w).unwrap();
+            let scale = image.width() / 1200;
+            // Sample the fill just above the letters of Without ANR.
+            shades.push(image.get_pixel(250 * scale, 141 * scale)[0]);
+        }
+        h.cx.update_window(w, |_, window, _| window.remove_window()).unwrap();
+    }
+    assert!(shades[..3].iter().all(|&v| v >= 250), "selected fill: {shades:?}");
+    assert!(shades[4] > shades[3] && shades[5] == shades[4], "idle fill: {shades:?}");
+}
