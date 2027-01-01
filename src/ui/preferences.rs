@@ -365,6 +365,14 @@ impl Menu {
         let news = button("news", IconName::FileText, "preferences.read", cx, |menu, window, cx| {
             menu.whats_new(false, window, cx)
         });
+        let follow = widgets::plate("follow-x", false, 36., cx, |button| {
+            let logo = gpui::Image::from_bytes(gpui::ImageFormat::Svg, include_bytes!("../../assets/x.svg").to_vec());
+            button
+                .child(gpui::img(std::sync::Arc::new(logo)).size(px(16.)).flex_none())
+                .labelled(13., widgets::tr("preferences.follow"))
+                .accessibility_label(widgets::tr("preferences.follow_x"))
+                .on_click(|_, _, cx| cx.open_url("https://x.com/pendieg0"))
+        });
         let bug = button("report-bug", IconName::Bug, "preferences.bug", cx, |_, _, cx| {
             cx.open_url("https://github.com/pendiego/anr-companion/issues/new")
         });
@@ -372,6 +380,8 @@ impl Menu {
         let about_card = widgets::card(t!("preferences.about").into_owned())
             .child(widgets::line())
             .child(row("selfupdate.news", version, news.into_any_element()))
+            .child(widgets::line())
+            .child(row("preferences.news_x", "@pendieg0".into(), follow.into_any_element()))
             .child(widgets::line())
             .child(row("preferences.bug_help", t!("preferences.bug_where").into_owned(), bug.into_any_element()));
 

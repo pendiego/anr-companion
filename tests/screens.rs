@@ -1262,6 +1262,10 @@ fn controller_settings() {
             }
             h.cx.run_until_parked();
             h.shot(&format!("{name}-last"), window);
+            if page == Page::Preferences {
+                h.keys(window, &["up"]);
+                h.shot(&format!("{name}-follow"), window);
+            }
             h.cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
         }
     }

@@ -162,6 +162,8 @@ Still stuck? [Tell us about it](https://github.com/pendiego/anr-companion/issues
 
 You can turn off both kinds of automatic update in **Settings**.
 
+Follow [@pendieg0 on X](https://x.com/pendieg0) for ANR Companion news.
+
 ## Contribute
 
 No one person can test every card and every game, so your help matters, even without code. [One report](https://github.com/pendiego/anr-companion/issues/7) led to the fixes in both 0.1.1 and 0.1.3.

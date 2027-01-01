@@ -1094,6 +1094,15 @@ preferences.this_version:
 preferences.read:
   en: "Read"
   pt-BR: "Ler"
+preferences.news_x:
+  en: "News on X"
+  pt-BR: "Novidades no X"
+preferences.follow:
+  en: "Follow"
+  pt-BR: "Seguir"
+preferences.follow_x:
+  en: "Follow @pendieg0 on X"
+  pt-BR: "Seguir @pendieg0 no X"
 selfupdate.update:
   en: "Update to %{version}"
   pt-BR: "Atualizar para %{version}"
