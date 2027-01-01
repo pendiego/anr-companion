@@ -84,8 +84,7 @@ When you play with the app open, it also sees which `.dll` files the game loads,
 ### On Linux
 
 > [!NOTE]
-> Linux support is new and **experimental**: so far it ran only on a virtual X11 screen, without a graphics card. It comes
-> with 0.2.0. While that version is in testing, its files are a pre-release on the [releases page](https://github.com/pendiego/anr-companion/releases).
+> Linux support is new and **experimental**: so far it ran only on a virtual X11 screen, without a graphics card.
 > Tell us [how it went](https://github.com/pendiego/anr-companion/issues).
 
 For games that run through Proton or Wine. The library has your games from Steam, Heroic, Lutris and Bottles, also when the launcher is a Flatpak, and the Windows games you added to Steam yourself. **Play** starts each one in its own launcher. Download one of these from the [releases page](https://github.com/pendiego/anr-companion/releases):
