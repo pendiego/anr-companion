@@ -85,4 +85,3 @@ IMAGE=linux dev/run.sh dev/e2e.sh
 ## Other folders
 
 - `videos/`: the launch film. Git ignores it, so it may be missing.
-- `promo/`: a 12 second sting. `promo/PROMPT.md` has its brief.
