@@ -18,6 +18,7 @@ use crate::{
     hotkeys::{self, Action},
     ini,
     install::{Package, Plan},
+    pad::PadKind,
     report,
     selfupdate::SelfUpdate,
     steam,
@@ -68,6 +69,8 @@ pub struct AppState {
     pub press: Option<String>,
     /// Asks the menu over the game to close itself, with its animation.
     pub dismiss_menu: bool,
+    /// The controller last used, until the mouse or the keyboard is.
+    pub pad: Option<PadKind>,
     pub hotkey_failed: HashSet<Action>,
     pub latest: Latest,
     pub app_update: SelfUpdate,
@@ -137,6 +140,7 @@ impl AppState {
             capturing: false,
             press: None,
             dismiss_menu: false,
+            pad: None,
             hotkey_failed: HashSet::new(),
             latest: Latest::Unknown,
             app_update: SelfUpdate::default(),

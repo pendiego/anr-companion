@@ -11,6 +11,7 @@ pub mod gpu;
 pub mod hotkeys;
 pub mod ini;
 pub mod install;
+pub mod pad;
 pub mod platform;
 pub mod report;
 pub mod risk;

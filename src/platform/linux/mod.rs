@@ -4,6 +4,7 @@ mod capture;
 mod desktop;
 mod driver;
 mod launchers;
+mod pad;
 mod portal;
 mod process;
 mod x11;
@@ -15,6 +16,7 @@ pub use desktop::{
 };
 pub use driver::{Driver, Meter, card};
 pub use launchers::{games_of, launcher_games, libraries, shortcuts};
+pub use pad::PadReader;
 pub(super) use portal::Portal;
 pub use process::{
     environment_readable, exe_of, hidden, modules, outside, processes, variable, wine_prefix, wineserver_runs,

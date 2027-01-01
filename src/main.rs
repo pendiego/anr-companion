@@ -14,7 +14,8 @@ use std::{
 use anr_companion::{
     config::{Config, Position},
     game, hotkeys,
-    platform::{self, APP_ID, Area, Capture, Driver, Shell, ShellEvent, TrayLabels},
+    pad::{self, Mode, Navigator, Pad, PadKind, Press},
+    platform::{self, APP_ID, Area, Capture, Driver, PadReader, Shell, ShellEvent, TrayLabels},
     report,
     selfupdate,
     state::AppState,
@@ -36,6 +37,8 @@ use rust_i18n::t;
 rust_i18n::i18n!("locales", fallback = "en");
 
 const TICK: Duration = Duration::from_millis(100);
+/// How often to act on the controllers while one is held or the menu is over the game.
+const PAD_TICK: Duration = Duration::from_millis(16);
 /// How long a tip stays.
 const TIP: Duration = Duration::from_secs(7);
 /// How often to look for a new ANR, in ticks: 6 hours, or 5 minutes while offline.
@@ -96,6 +99,15 @@ impl HudPlacement {
     }
 }
 
+/// The controllers, while they are read.
+struct Pads {
+    reader: PadReader,
+    navigator: Navigator,
+    /// What they hold now, and whose symbols that is.
+    held: (Pad, PadKind),
+    since: Instant,
+}
+
 struct Controller {
     state: Entity<AppState>,
     shell: Shell,
@@ -128,6 +140,7 @@ struct Controller {
     stale: Rc<Cell<bool>>,
     /// The user asked to quit while a game's files were being replaced.
     quitting: bool,
+    pads: Option<Pads>,
 }
 
 fn tray_labels(state: &AppState) -> TrayLabels {
@@ -523,6 +536,81 @@ impl Controller {
         self.state.read(cx).focused || self.processes.get(&self.front).is_some_and(|exe| !game::is_helper(exe))
     }
 
+    /// Reads the controllers while a known game is open. Returns the keys that makes for the menu over the game,
+    /// that menu's window, and when to look again.
+    fn follow_pads(&mut self, cx: &mut App) -> (Option<AnyWindowHandle>, Vec<&'static str>, Duration) {
+        let over = self.menu.as_ref().filter(|menu| menu.over_game);
+        let (open, window) = (over.is_some(), over.and_then(|menu| menu.handle));
+        let state = self.state.read(cx);
+        let playing = self.processes.values().any(|exe| !game::is_helper(exe));
+        // Turned off from the menu itself, the controller still works until that menu goes.
+        if !(playing && state.config.controller || open && self.pads.is_some()) {
+            if self.pads.take().is_some() {
+                self.set_pad(None, cx);
+            }
+            return (None, Vec::new(), TICK);
+        }
+        let mode = match window {
+            None => Mode::Closed,
+            Some(_) if state.capturing => Mode::Capturing,
+            Some(_) => Mode::Open,
+        };
+        if self.pads.is_none() {
+            let held = (Pad::default(), PadKind::Xbox);
+            let new = |reader| Pads { reader, navigator: Navigator::default(), held, since: Instant::now() };
+            self.pads = PadReader::start().map(new);
+        }
+        let Some(pads) = &mut self.pads else { return (None, Vec::new(), TICK) };
+        let now = pads.since.elapsed().as_millis() as u64;
+        // Which the person used last: a controller, or with `None` the mouse.
+        let (mut used, mut presses) = (None, Vec::new());
+        // One at a time: a tap may be over before this looks.
+        for event in pads.reader.events() {
+            match event {
+                pad::Event::Pad(held, kind) => {
+                    pads.held = (held, kind);
+                    if held != Pad::default() {
+                        used = Some(Some(kind));
+                    }
+                    presses.extend(pads.navigator.update(held, mode, now));
+                }
+                pad::Event::Mouse => used = Some(None),
+            }
+        }
+        // Time alone makes presses too: the hold, and the repeat.
+        let (held, kind) = pads.held;
+        presses.extend(pads.navigator.update(held, mode, now));
+        let wait = if open || held != Pad::default() { PAD_TICK } else { TICK };
+        if let Some(used) = used {
+            self.set_pad(used, cx);
+        }
+        let mut keys = Vec::new();
+        for press in presses {
+            match press {
+                Press::Key(key) => keys.push(key),
+                Press::Shortcut => {
+                    self.check_focus(cx);
+                    if open || self.game_in_front(cx) {
+                        self.handle(ShellEvent::OpenMenu, cx);
+                        self.set_pad(Some(kind), cx);
+                    }
+                }
+            }
+        }
+        // Keys only for our menu, and only while it is the one in front.
+        let front = platform::foreground().is_some_and(|front| front.1 == std::process::id());
+        let window = window.filter(|_| front && !Menu::picker_open());
+        (window.map(Into::into), keys, wait)
+    }
+
+    fn set_pad(&mut self, kind: Option<PadKind>, cx: &mut App) {
+        self.state.update(cx, |state, cx| {
+            if std::mem::replace(&mut state.pad, kind) != kind {
+                cx.notify();
+            }
+        });
+    }
+
     /// Forgets games that closed.
     fn check_alive(&mut self, cx: &mut App) {
         let before = self.processes.len();
@@ -593,6 +681,22 @@ fn on_screen(window: Option<platform::WindowHandleRaw>, cx: &App) -> Option<(Dis
     Some((screen.id(), platform::area(window, screen.bounds())))
 }
 
+fn run_pads(controller: Rc<RefCell<Controller>>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        loop {
+            let (window, keys, wait) = cx.update(|cx| controller.borrow_mut().follow_pads(cx));
+            // Not while the controller is borrowed: a key may close the window, and that has to be heard.
+            if let Some(window) = window {
+                for key in keys {
+                    let _ = window.update(cx, |_, window, cx| pad::send(key, window, cx));
+                }
+            }
+            cx.background_executor().timer(wait).await;
+        }
+    })
+    .detach();
+}
+
 fn run(controller: Rc<RefCell<Controller>>, cx: &mut App) {
     cx.spawn(async move |cx| {
         for tick in 0u64.. {
@@ -615,6 +719,8 @@ fn run(controller: Rc<RefCell<Controller>>, cx: &mut App) {
             cx.update(|cx| {
                 let mut controller = controller.borrow_mut();
                 for event in controller.shell.events() {
+                    // The keyboard or the mouse asked.
+                    controller.set_pad(None, cx);
                     controller.handle(event, cx);
                 }
                 let state = controller.state.clone();
@@ -774,7 +880,9 @@ fn main() {
                 scanned: None,
                 stale: Rc::new(Cell::new(true)),
                 quitting: false,
+                pads: None,
             }));
+            pad::watch_keyboard(&state, cx);
             let stale = controller.borrow().stale.clone();
             cx.observe(&state, move |_, _| stale.set(true)).detach();
 
@@ -810,6 +918,7 @@ fn main() {
             if !background {
                 controller.borrow_mut().open_menu(false, cx);
             }
+            run_pads(controller.clone(), cx);
             run(controller, cx);
         });
 }

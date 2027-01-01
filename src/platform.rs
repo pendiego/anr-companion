@@ -124,6 +124,8 @@ mod driver;
 mod intel;
 #[cfg(windows)]
 mod nvidia;
+#[cfg(windows)]
+mod pad;
 #[cfg(any(windows, target_os = "linux"))]
 mod nvml;
 #[cfg(windows)]
@@ -134,6 +136,8 @@ pub use capture::Capture;
 pub use driver::Driver;
 #[cfg(windows)]
 pub use nvidia::driver_frame_generation;
+#[cfg(windows)]
+pub use pad::PadReader;
 #[cfg(windows)]
 pub use windows_impl::*;
 

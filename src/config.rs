@@ -199,6 +199,8 @@ impl Default for GameConfig {
 pub struct Config {
     pub language: Language,
     pub start_with_windows: bool,
+    /// A controller opens the menu and moves around in it.
+    pub controller: bool,
     /// Update ANR in the games by itself.
     pub auto_update: bool,
     /// Update the app itself.
@@ -223,6 +225,7 @@ impl Default for Config {
         Config {
             language: Language::default(),
             start_with_windows: false,
+            controller: true,
             auto_update: true,
             auto_update_app: true,
             send_errors: false,

@@ -17,6 +17,7 @@ use anr_companion::{
     ini::IniFile,
     report,
     install::{self, Package, Plan},
+    pad::{self, Mode, Navigator, Pad, PadKind, Press, Sony},
     risk::{self, Risk},
     state::AppState,
     steam::{self, Play},
@@ -2629,4 +2630,198 @@ fn the_tray_menu_shows_the_key_beside_the_line_and_keeps_an_ampersand() {
     // No key chosen: nothing on the right.
     assert_eq!(menu_text("Show overlay", ""), "Show overlay");
     assert_eq!(menu_text("Ratchet & Clank · ANR active", ""), "Ratchet && Clank · ANR active");
+}
+
+/// A report of `size` bytes with square + cross + up-right + L1 + Create + Options held and the left stick right.
+fn sony(id: u8, size: usize, sticks: usize, buttons: usize) -> Vec<u8> {
+    let mut bytes = vec![0; size];
+    bytes[0] = id;
+    bytes[sticks..sticks + 4].copy_from_slice(&[255, 128, 128, 128]);
+    bytes[buttons..buttons + 2].copy_from_slice(&[0x31, 0x31]);
+    bytes
+}
+
+const SONY_HELD: Pad =
+    Pad { buttons: pad::X | pad::A | pad::LB | pad::VIEW | pad::MENU, dpad: pad::UP | pad::RIGHT, stick: pad::RIGHT };
+
+#[test]
+fn every_playstation_report_is_read() {
+    use Sony::*;
+    for (model, bluetooth, id, size, sticks, buttons) in [
+        (DualShock4, false, 0x01, 64, 1, 5),
+        (DualShock4, true, 0x01, 10, 1, 5),
+        (DualShock4, true, 0x11, 78, 3, 7),
+        (DualSense, false, 0x01, 64, 1, 8),
+        (DualSense, true, 0x01, 10, 1, 5),
+        (DualSense, true, 0x31, 78, 2, 9),
+    ] {
+        let mut bytes = sony(id, size, sticks, buttons);
+        assert_eq!(pad::sony_report(model, bluetooth, &bytes), Some(SONY_HELD), "{model:?} {bluetooth} {id:#x}");
+        assert_eq!(pad::sony_report(model, bluetooth, &bytes[..size - 1]), None, "cut {id:#x}");
+        // Windows may pad a short report: the connection still says which it is.
+        bytes.resize(size.max(78), 0);
+        assert_eq!(pad::sony_report(model, bluetooth, &bytes), Some(SONY_HELD), "padded {model:?} {id:#x}");
+    }
+    assert_eq!(pad::sony_report(DualSense, false, &[]), None);
+    assert_eq!(pad::sony_report(DualSense, false, &sony(0x31, 78, 2, 9)), None);
+    assert_eq!(pad::sony_report(DualShock4, false, &sony(0x02, 64, 1, 5)), None);
+    let mut resting = sony(0x01, 64, 1, 8);
+    resting[1..5].copy_from_slice(&[128; 4]);
+    resting[8..10].copy_from_slice(&[0x08, 0]);
+    assert_eq!(pad::sony_report(DualSense, false, &resting), Some(Pad::default()));
+    assert_eq!(pad::sony_model(0x054C, 0x0CE6), Some(DualSense));
+    assert_eq!(pad::sony_model(0x054C, 0x09CC), Some(DualShock4));
+    assert_eq!(pad::sony_model(0x045E, 0x0CE6), None);
+}
+
+#[test]
+fn xbox_reads_the_same_both_ways_and_counts_once() {
+    let read = pad::xinput(0x0020 | 0x0010 | 0x1000 | 0x1, 200, 0, 0, i16::MAX);
+    assert_eq!(read, Pad { buttons: pad::A | pad::LT | pad::VIEW | pad::MENU, dpad: pad::UP, stick: pad::UP });
+    // Usages A, View and Menu, and the hat starting at 1.
+    assert_eq!(pad::xbox_hid_buttons(&[1, 7, 8, 40, 0]), pad::A | pad::VIEW | pad::MENU);
+    assert_eq!((pad::hat(1, 1), pad::hat(0, 1), pad::hat(8, 1)), (pad::UP, 0, pad::UP | pad::LEFT));
+    // The same controller seen by XInput and by Raw Input, or by Steam Input's copy.
+    assert_eq!(read.or(read), read);
+}
+
+fn buttons(buttons: u16) -> Pad {
+    Pad { buttons, ..Default::default() }
+}
+
+fn dpad(dpad: u8) -> Pad {
+    Pad { dpad, ..Default::default() }
+}
+
+#[test]
+fn view_and_menu_held_open_and_close_the_menu() {
+    let combo = buttons(pad::VIEW | pad::MENU);
+    let mut navigator = Navigator::default();
+    assert_eq!(navigator.update(combo, Mode::Closed, 0), []);
+    assert_eq!(navigator.update(combo, Mode::Closed, 499), []);
+    assert_eq!(navigator.update(combo, Mode::Closed, 500), [Press::Shortcut]);
+    // The menu opens with both still down: not closed again until they were let go.
+    assert_eq!(navigator.update(combo, Mode::Open, 5000), []);
+    assert_eq!(navigator.update(buttons(pad::MENU), Mode::Open, 5100), []);
+    assert_eq!(navigator.update(combo, Mode::Open, 6000), []);
+    assert_eq!(navigator.update(Pad::default(), Mode::Open, 6100), []);
+    // Closing waits for the release, so that the game does not get the buttons.
+    assert_eq!(navigator.update(combo, Mode::Open, 7000), []);
+    assert_eq!(navigator.update(combo, Mode::Open, 7500), []);
+    assert_eq!(navigator.update(buttons(pad::VIEW), Mode::Open, 7600), []);
+    assert_eq!(navigator.update(Pad::default(), Mode::Open, 7700), [Press::Shortcut]);
+    // One of them alone, or both for a moment, does nothing.
+    assert_eq!(navigator.update(buttons(pad::VIEW), Mode::Closed, 8000), []);
+    assert_eq!(navigator.update(buttons(pad::VIEW), Mode::Closed, 9000), []);
+    assert_eq!(navigator.update(combo, Mode::Closed, 9100), []);
+    assert_eq!(navigator.update(Pad::default(), Mode::Closed, 9300), []);
+}
+
+#[test]
+fn a_and_b_act_when_let_go() {
+    let mut navigator = Navigator::default();
+    assert_eq!(navigator.update(buttons(pad::A), Mode::Open, 0), []);
+    // Nothing moves the selection from under the press.
+    assert_eq!(navigator.update(Pad { buttons: pad::A | pad::RB, dpad: pad::DOWN, stick: 0 }, Mode::Open, 50), []);
+    assert_eq!(navigator.update(Pad::default(), Mode::Open, 100), [Press::Key("enter")]);
+    assert_eq!(navigator.update(Pad::default(), Mode::Open, 200), []);
+    // A button held for ever does not block the press.
+    assert_eq!(navigator.update(buttons(pad::B), Mode::Open, 300), []);
+    assert_eq!(navigator.update(buttons(pad::B), Mode::Open, 2299), []);
+    assert_eq!(navigator.update(buttons(pad::B), Mode::Open, 2300), [Press::Key("escape")]);
+    assert_eq!(navigator.update(buttons(pad::B), Mode::Open, 9000), []);
+    // Gone with the menu, if that closed some other way.
+    assert_eq!(navigator.update(Pad::default(), Mode::Open, 9100), []);
+    assert_eq!(navigator.update(buttons(pad::A), Mode::Open, 9200), []);
+    assert_eq!(navigator.update(Pad::default(), Mode::Closed, 9300), []);
+    assert_eq!(navigator.update(Pad::default(), Mode::Open, 9400), []);
+}
+
+#[test]
+fn directions_repeat_and_bumpers_move_between_items() {
+    let mut navigator = Navigator::default();
+    let down = dpad(pad::DOWN);
+    assert_eq!(navigator.update(down, Mode::Open, 0), [Press::Key("down")]);
+    assert_eq!(navigator.update(down, Mode::Open, 399), []);
+    assert_eq!(navigator.update(down, Mode::Open, 400), [Press::Key("down")]);
+    assert_eq!(navigator.update(down, Mode::Open, 519), []);
+    assert_eq!(navigator.update(down, Mode::Open, 520), [Press::Key("down")]);
+    assert_eq!(navigator.update(Pad::default(), Mode::Open, 600), []);
+    let left = Pad { stick: pad::LEFT, ..Default::default() };
+    assert_eq!(navigator.update(left, Mode::Open, 700), [Press::Key("left")]);
+    assert_eq!(navigator.update(Pad::default(), Mode::Open, 800), []);
+    assert_eq!(navigator.update(buttons(pad::LB), Mode::Open, 900), [Press::Key("shift-tab")]);
+    assert_eq!(navigator.update(buttons(pad::LB), Mode::Open, 2000), []);
+    assert_eq!(navigator.update(buttons(pad::RB), Mode::Open, 2100), [Press::Key("tab")]);
+    // Nothing of this without the menu.
+    assert_eq!(navigator.update(down, Mode::Closed, 2200), []);
+    assert_eq!(navigator.update(down, Mode::Closed, 3000), []);
+}
+
+#[test]
+fn while_a_shortcut_is_being_recorded_only_b_gets_through() {
+    let mut navigator = Navigator::default();
+    let all = Pad { buttons: pad::A | pad::LB | pad::VIEW | pad::MENU, dpad: pad::UP, stick: 0 };
+    assert_eq!(navigator.update(all, Mode::Capturing, 0), []);
+    assert_eq!(navigator.update(all, Mode::Capturing, 3000), []);
+    assert_eq!(navigator.update(Pad::default(), Mode::Capturing, 3100), []);
+    assert_eq!(navigator.update(buttons(pad::B), Mode::Capturing, 3200), []);
+    assert_eq!(navigator.update(Pad::default(), Mode::Capturing, 3300), [Press::Key("escape")]);
+}
+
+/// What the menu is made of: a tile that is on or off, and a button of the component library.
+struct Tiles {
+    on: bool,
+    toggled: u32,
+    clicked: u32,
+}
+
+impl gpui::Render for Tiles {
+    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _};
+        let tile = gpui::div().id("tile").tab_index(0).w(gpui::px(80.)).h(gpui::px(80.));
+        gpui::div()
+            .child(tile.on_click(cx.listener(|view, _, _, _| (view.on, view.toggled) = (!view.on, view.toggled + 1))))
+            .child(gpui_component::button::Button::new("button").label("ok").on_click(cx.listener(|view, _, _, _| {
+                view.clicked += 1;
+            })))
+    }
+}
+
+#[gpui::test]
+fn the_controller_presses_once_and_only_a_real_key_hides_it(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    let temp = Temp::new("pad-keys");
+    let state = cx.update(|cx| {
+        gpui_component::init(cx);
+        let state = cx.new(|_| AppState::new(temp.0.join("config.toml")));
+        pad::watch_keyboard(&state, cx);
+        state
+    });
+    let mut tiles = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|_| Tiles { on: false, toggled: 0, clicked: 0 });
+        tiles = Some(view.clone());
+        gpui_component::Root::new(view, window, cx)
+    });
+    let tiles = tiles.unwrap();
+    state.update(cx, |state, _| state.pad = Some(PadKind::Xbox));
+    let send = |cx: &mut gpui::VisualTestContext, key: &'static str| {
+        cx.run_until_parked();
+        cx.update(|window, cx| pad::send(key, window, cx));
+        cx.run_until_parked();
+    };
+    send(cx, "tab");
+    send(cx, "enter");
+    tiles.read_with(cx, |view, _| assert_eq!((view.on, view.toggled, view.clicked), (true, 1, 0)));
+    send(cx, "tab");
+    send(cx, "enter");
+    tiles.read_with(cx, |view, _| assert_eq!((view.on, view.toggled, view.clicked), (true, 1, 1)));
+    send(cx, "shift-tab");
+    send(cx, "enter");
+    tiles.read_with(cx, |view, _| assert_eq!((view.on, view.toggled, view.clicked), (false, 2, 1)));
+    // Keys the app pressed for the controller are not the keyboard.
+    state.read_with(cx, |state, _| assert_eq!(state.pad, Some(PadKind::Xbox)));
+    cx.simulate_keystrokes("down");
+    state.read_with(cx, |state, _| assert_eq!(state.pad, None));
 }
