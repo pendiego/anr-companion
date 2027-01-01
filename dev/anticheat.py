@@ -12,6 +12,8 @@ LEAGUE = re.compile(r"\((FACEIT|ESEA|ESL|Esportal|ChallengerMode|GamersClub|ESGP
 # The same anti-cheat under two spellings.
 SAME = {"Valve Anti-Cheat": "VAC", "Punkbuster": "PunkBuster", "Ricochet": "RICOCHET", "UNCHEATER": "Uncheater",
         "Crackproof": "CrackProof"}
+# Listed with the anti-cheats, and watches nothing.
+NOT_ONE = {"PlayStation Overlay"}
 
 
 def get(name):
@@ -36,7 +38,7 @@ for game in json.loads(get("games.json")):
     _, found = games.setdefault(steam or name, ((steam, name), []))
     for anti_cheat in game.get("anticheats") or []:
         anti_cheat = clean(SAME.get(anti_cheat, anti_cheat))
-        if anti_cheat and anti_cheat not in found:
+        if anti_cheat and anti_cheat not in found and anti_cheat not in NOT_ONE:
             found.append(anti_cheat)
 
 header = ["Games with an anti-cheat, from https://github.com/AreWeAntiCheatYet/AreWeAntiCheatYet",

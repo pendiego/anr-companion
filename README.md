@@ -114,7 +114,7 @@ The numbers come from ANR's logs. The FPS with frame generation is calculated: t
 
 ## Fix a problem
 
-The game's page tells you why ANR is not running, and which driver settings get in its way. If ANR is in the wrong folder or the game refuses it, the app repairs it after you close the game. In a game with an anti-cheat, it changes nothing until you select **Fix**.
+The game's page tells you why ANR is not running, and which driver settings get in its way. If ANR is in the wrong folder or the game refuses it, the app repairs it after you close the game. In a game with an anti-cheat, or one only played online, it changes nothing until you select **Fix**.
 
 The options in bold are in the **OptiScaler** tab of the game's page. Turn them on only when you have the problem.
 

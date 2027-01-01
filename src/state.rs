@@ -346,9 +346,10 @@ impl AppState {
         Some(Plan { install, remove })
     }
 
-    /// Whether the app may repair a game on its own. Where there is an anti-cheat, the user decides.
+    /// Whether the app may repair a game on its own. Where installing asks to accept a risk, the user decides.
     pub fn repairs_itself(&self, id: &str) -> bool {
-        self.config.auto_update && self.game(id).is_some_and(|g| !g.anti_cheat) && !self.update_failed.contains(id)
+        let safe = self.game(id).is_some_and(|g| !g.needs_confirmation());
+        self.config.auto_update && safe && !self.update_failed.contains(id)
     }
 
     /// The newest release, when this game's ANR is another one. An install made outside the app has no known

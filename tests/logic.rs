@@ -2208,6 +2208,21 @@ fn anti_cheats_are_named_by_their_files_and_by_the_list() {
     assert_eq!(risk::listed(Some(730), "Counter-Strike 2"), ["VAC"]);
     // Another id is another game, even under the same name.
     assert!(risk::listed(Some(7), "Elden Ring").is_empty());
+    // An overlay watches nothing, though the source lists it with the anti-cheats.
+    assert_eq!(risk::listed(Some(2215430), "Ghost of Tsushima Director's Cut"), [""; 0]);
+    assert_eq!(risk::listed(Some(2698870), "Midnight Murder Club"), [""; 0]);
+    assert!(!risk::listed(Some(230410), "Warframe").is_empty());
+}
+
+#[test]
+fn a_game_only_played_online_is_not_repaired_on_its_own() {
+    let t = Temp::new("online-repair");
+    exe(&t, "game/game.exe", 10);
+    let mut state = one_game(&t);
+    for (play, itself) in [(Some(Play::Online), false), (Some(Play::Single), true), (Some(Play::Both), true), (None, true)] {
+        state.games[0].play = play;
+        assert_eq!(state.repairs_itself("g"), itself, "{play:?}");
+    }
 }
 
 #[test]
