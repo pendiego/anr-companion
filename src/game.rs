@@ -431,6 +431,11 @@ pub fn discover(manual: &[(String, PathBuf, Option<PathBuf>)]) -> Vec<Game> {
                 game.set_steam(info);
             }
         }
+        // Shows, on a player's PC, whether Steam keeps the categories where we look. No ids or names.
+        let unknown = apps.iter().filter(|app| cache.get(app).is_none_or(|info| info.play.is_none())).count();
+        if unknown > 0 {
+            log::warn!("Steam cache: no category for {unknown} of {} games", apps.len());
+        }
     }
     for (name, root, exe_dir) in manual {
         games.extend(Game::inspect(None, name.clone(), root.clone(), exe_dir.clone(), true));

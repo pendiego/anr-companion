@@ -46,18 +46,21 @@ impl Card {
         }
     }
 
-    /// By the chip: Ada (`AD10x`) for RTX 40, Blackwell (`GB20x`) for RTX 50, laptops included. The ids are the ones
-    /// of the driver's list of supported cards and of `pci.ids`.
+    /// By the name, such as `NVIDIA GeForce RTX 5070 Laptop GPU` from both Windows and Vulkan. The ids of these chips
+    /// also go to professional and server cards, and to the RTX 3050 A.
     pub fn frame_generation(&self) -> Option<FrameGeneration> {
         if self.vendor != NVIDIA {
             return None;
         }
-        match self.device {
-            // Sold as RTX 3050 A, on an Ada chip.
-            0x2822 | 0x28A3 | 0x28E3 => None,
-            0x2600..0x2900 => Some(FrameGeneration::Single),
-            0x2B80..0x3000 => Some(FrameGeneration::Multi),
-            _ => None,
+        // The series and two more digits: `GeForce RTX 40` and `90`.
+        let is = |series| {
+            let model = self.name.split_once(series).and_then(|(_, rest)| rest.as_bytes().get(..2));
+            model.is_some_and(|digits| digits.iter().all(u8::is_ascii_digit))
+        };
+        if is("GeForce RTX 40") {
+            Some(FrameGeneration::Single)
+        } else {
+            is("GeForce RTX 50").then_some(FrameGeneration::Multi)
         }
     }
 

@@ -55,7 +55,6 @@ pub fn of_file(name: &str, is_dir: bool) -> Option<&'static str> {
         "eaanticheat.installer.exe" => Some("EA anticheat"),
         "equ8_conf.json" => Some("EQU8"),
         "neacsafe64.sys" | "neacsafe64_ex.sys" => Some("NEAC Protect"),
-        "nep2.dll" => Some("NetEase Yidun"),
         "gameguard.des" => Some("nProtect GameGuard"),
         "pnkbstra.exe" | "pbsvc.exe" | "pbsv.dll" => Some("PunkBuster"),
         "randgrid.sys" => Some("RICOCHET"),

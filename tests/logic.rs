@@ -2240,21 +2240,22 @@ fn compat_guesses_only_until_the_game_is_seen() {
 }
 
 #[test]
-fn card_frame_generation_goes_by_the_chip() {
+fn card_frame_generation_goes_by_the_name() {
     use gpu::FrameGeneration::{Multi, Single};
-    for (vendor, device, expected) in [
-        // RTX 4090 and 4050 laptop.
-        (gpu::NVIDIA, 0x2684, Some(Single)),
-        (gpu::NVIDIA, 0x28A1, Some(Single)),
-        // RTX 5090 and 5050 laptop.
-        (gpu::NVIDIA, 0x2B85, Some(Multi)),
-        (gpu::NVIDIA, 0x2D98, Some(Multi)),
-        // RTX 3070, and the RTX 3050 A made from an RTX 40 chip.
-        (gpu::NVIDIA, 0x2484, None),
-        (gpu::NVIDIA, 0x2822, None),
-        (gpu::AMD, 0x2684, None),
+    for (vendor, name, expected) in [
+        (gpu::NVIDIA, "NVIDIA GeForce RTX 4090", Some(Single)),
+        (gpu::NVIDIA, "NVIDIA GeForce RTX 4050 Laptop GPU", Some(Single)),
+        (gpu::NVIDIA, "NVIDIA GeForce RTX 5060", Some(Multi)),
+        (gpu::NVIDIA, "NVIDIA GeForce RTX 5050 Laptop GPU", Some(Multi)),
+        (gpu::NVIDIA, "NVIDIA GeForce RTX 3070", None),
+        // Made from an RTX 40 chip.
+        (gpu::NVIDIA, "NVIDIA GeForce RTX 3050 A Laptop GPU", None),
+        // Professional cards of the same chips.
+        (gpu::NVIDIA, "NVIDIA RTX 4000 Ada Generation", None),
+        (gpu::NVIDIA, "NVIDIA RTX PRO 6000 Blackwell", None),
+        (gpu::AMD, "AMD Radeon RX 9070 XT", None),
     ] {
-        let card = Card { vendor, device, name: String::new(), driver: String::new() };
-        assert_eq!(card.frame_generation(), expected, "{vendor:#06x}:{device:#06x}");
+        let card = Card { vendor, device: 0, name: name.into(), driver: String::new() };
+        assert_eq!(card.frame_generation(), expected, "{name}");
     }
 }
