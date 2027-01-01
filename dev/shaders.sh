@@ -1,7 +1,6 @@
 #!/bin/sh
 # Compiles GPUI's D3D11 shaders with vkd3d, for cross-builds without a Windows box. Run on the host.
 # vkd3d compiles HLSL from 1.10 on: Debian trixie's is too old, so this uses sid.
-# dev/shaders.ps1 does the same with Microsoft's compiler.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 src=$(ls "${CARGO_CACHE:-$HOME/.cache/anr-companion/cargo}"/registry/src/*/gpui_renderer_d3d11-0.3.0/src/shaders.hlsl)

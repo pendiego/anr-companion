@@ -3,7 +3,8 @@
 
 use crate::steam::Play;
 
-/// AreWeAntiCheatYet's games, cut down by `dev/anticheat.py`: Steam id, name, anti-cheats. Its licence is at the top.
+/// AreWeAntiCheatYet's games, cut down by `examples/anticheat.rs`: Steam id, name, anti-cheats. Its licence is at the
+/// top.
 const LIST: &str = include_str!("../assets/anticheat.tsv");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
