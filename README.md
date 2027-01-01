@@ -16,14 +16,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/pendiego/anr-companion/releases/latest"><b>Download</b></a> ·
+  <a href="https://github.com/pendiego/anr-companion/releases"><b>Download</b></a> ·
   <a href="#get-started">Get started</a> ·
   <a href="#overlay">Overlay</a> ·
   <a href="#fix-a-problem">Fix a problem</a> ·
   <a href="#contribute">Contribute</a>
 </p>
 
-![Library with a cover for each game: some ready to play with ANR, one running, and others to install, verify or avoid](docs/games.webp)
+![Game library showing Cyberpunk 2077 running, Starfield ready to update, Forza Horizon 5 marked Unknown with a View details button, Elden Ring marked Not recommended and Disco Elysium marked Won’t work](docs/games.webp)
 
 > [!IMPORTANT]
 > Use ANR Companion only with single-player or offline games.
@@ -44,13 +44,14 @@
 - **NVIDIA Frame Generation:** On Windows with an RTX 40 or 50 series GPU, the app suggests trying the game’s own NVIDIA Frame Generation first when available. You can still install ANR.
 - **Overlay:** A number, a pill or a card over the game, with FPS, 1% low, ANR cost and a live frame-time graph.
 - **Menu in the game:** One key opens a panel at the side, to change the features, the multiplier and the overlay, or to record and capture frames, without leaving the game.
+- **Controllers (Windows only):** [Use an Xbox or PlayStation controller](#use-a-controller) to open and navigate the in-game menu.
 - **Made for your card:** Load, temperature, and power of NVIDIA, AMD, and Intel cards. Options that cannot work on your card are hidden.
 
 ## Get started
 
 ANR needs a game with DirectX 12 or Vulkan, and one of these cards or a newer one: GeForce GTX 16 or RTX 20, Radeon RX 5000, Intel Arc or Core Ultra.
 
-1. Download `anr-companion.exe` from the [latest release](https://github.com/pendiego/anr-companion/releases/latest). Keep it in a folder you can write to, and run it.
+1. Download `anr-companion.exe` from the [releases page](https://github.com/pendiego/anr-companion/releases). Keep it in a folder you can write to, and run it.
 2. In **Games**, select a game. The filters at the top show only the ones with ANR, or the ones without. If yours is missing, [add it](#add-a-game).
 3. Select **Install ANR** and choose a version.
 4. Turn on the features you want and select **Play**.
@@ -58,6 +59,14 @@ ANR needs a game with DirectX 12 or Vulkan, and one of these cards or a newer on
 If the page does not know yet whether ANR works in a game, play it for a minute with the app open.
 
 **ANR 2.0** is the latest official release. **ANR 1.0** is the last beta (FG V.B20): it only generates frames and gets no updates. These names come from this app, not from Apex. To switch, uninstall ANR from the game first.
+
+On the game’s **Advanced** tab, you’ll find recording settings and, with OptiScaler, the FPS limit.
+To launch the app in the background when you sign in, turn on **Start with the system** in **Settings**.
+
+Closing the window leaves the app in the tray, where you can see the running game and open **Settings**.
+On Windows, the tray menu follows your theme and shows your shortcuts.
+
+To exit, select **Quit** in the tray or in **Settings**.
 
 ### Add a game
 
@@ -79,7 +88,7 @@ When you play with the app open, it also sees which `.dll` files the game loads,
 > with 0.2.0. While that version is in testing, its files are a pre-release on the [releases page](https://github.com/pendiego/anr-companion/releases).
 > Tell us [how it went](https://github.com/pendiego/anr-companion/issues).
 
-For games that run through Proton or Wine. The library has your games from Steam, Heroic, Lutris and Bottles, also when the launcher is a Flatpak, and the Windows games you added to Steam yourself. **Play** starts each one in its own launcher. Download one of these from the [latest release](https://github.com/pendiego/anr-companion/releases/latest):
+For games that run through Proton or Wine. The library has your games from Steam, Heroic, Lutris and Bottles, also when the launcher is a Flatpak, and the Windows games you added to Steam yourself. **Play** starts each one in its own launcher. Download one of these from the [releases page](https://github.com/pendiego/anr-companion/releases):
 
 | File | How to run it |
 | --- | --- |
@@ -105,7 +114,7 @@ when you switch to another app. If the window is smaller than 880 × 600, the me
 
 | Shortcut | Action |
 | --- | --- |
-| <kbd>F11</kbd> | Show or hide the overlay in the game. |
+| <kbd>F11</kbd> | Show or hide the overlay in the game. The app remembers when you hide it. |
 | <kbd>Ctrl</kbd> + <kbd>F11</kbd> | Open the menu over the game or on the desktop. |
 | <kbd>F6</kbd> | Start or stop a recording. |
 | <kbd>F7</kbd> | Capture frames. |
@@ -121,15 +130,26 @@ Change the keys in **Shortcuts**. In **Overlay**, choose the position, size, met
 
 The numbers come from ANR's logs. The FPS with frame generation is calculated: the real FPS times the multiplier. With frame generation alone, as in ANR 1.0, ANR reports the FPS only every 10 seconds.
 
+### Adjust live
+
 With ANR active, select **Adjust live** in the in-game panel to open the OptiScaler menu. Look for **Override DLSSG Ratio**.
 Depending on the game, you can change the multiplier immediately, up to the limit in effect when the game started.
 Feature and multiplier changes made in ANR Companion take effect after you restart the game.
 The button requires OptiScaler and a menu shortcut. You can change the default key, **Insert**, in **Shortcuts**.
 
-On Windows, hold **View + Menu** (Xbox) or **Create + Options** (DualSense and DualSense Edge) for half a second
-to open or close the panel with a game from your library in front. On DualShock 4, hold **Share + Options**.
-Use the D-pad or left stick to move, **A / ✕** to select and **B / ○** to close.
-Use **LB / RB** or **L1 / R1** to move between controls. Use the keyboard for text and shortcut entry.
+### Use a controller
+
+On Windows, keep a game from your library in front. Hold the opening shortcut for half a second.
+
+| Action | Xbox | PlayStation |
+| --- | --- | --- |
+| Open or close the panel | View + Menu | Create + Options (DualSense or DualSense Edge) or Share + Options (DualShock 4) |
+| Move | D-pad or left stick | D-pad or left stick |
+| Select | A | ✕ |
+| Close | B | ○ |
+| Move between controls | LB / RB | L1 / R1 |
+
+Use the keyboard for text and shortcut entry.
 Some games still respond to the controller while the menu is open.
 Turn controller support on or off in **Shortcuts**. If you turn it off using the controller, it stays active until you close the menu.
 Controller navigation is not available on Linux yet.
