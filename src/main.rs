@@ -14,7 +14,7 @@ use std::{
 use anr_companion::{
     config::{Config, Position},
     game, hotkeys,
-    platform::{self, APP_ID, Capture, Driver, Shell, ShellEvent, TrayLabels},
+    platform::{self, APP_ID, Area, Capture, Driver, Shell, ShellEvent, TrayLabels},
     report,
     selfupdate,
     state::AppState,
@@ -26,7 +26,7 @@ use anr_companion::{
     updater::{self, Latest},
 };
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Bounds, DisplayId, Entity, QuitMode, Size, TitlebarOptions,
+    AnyWindowHandle, App, AppContext as _, Bounds, DisplayId, Entity, Pixels, Point, QuitMode, Size, TitlebarOptions,
     WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowHandle, WindowKind, WindowOptions, point, px,
     size,
 };
@@ -42,10 +42,18 @@ const TIP: Duration = Duration::from_secs(7);
 const CHECK: u64 = 6 * 60 * 60 * 10;
 const RETRY: u64 = 5 * 60 * 10;
 
+/// How many looks after the game comes to the front the overlay is put on top again: a borderless game may declare
+/// itself on top a moment later.
+const RAISES: u8 = 4;
+
 /// Windows open asynchronously: until then the handle is `None` and the generation says which request it is.
 struct MenuWindow {
     handle: Option<WindowHandle<Root>>,
     over_game: bool,
+    /// Over a game: on its picture, not on the monitor because the game's window is too small.
+    on_game: bool,
+    display: Option<DisplayId>,
+    area: Option<Bounds<Pixels>>,
     generation: u64,
 }
 
@@ -56,14 +64,36 @@ struct HudWindow {
     generation: u64,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct HudPlacement {
     /// What to show instead of the overlay.
     tip: Option<Tip>,
     display: Option<DisplayId>,
-    area: Option<Bounds<gpui::Pixels>>,
-    size: Size<gpui::Pixels>,
+    /// The monitor, and what of it the window goes on.
+    area: Option<(Bounds<Pixels>, Bounds<Pixels>)>,
+    size: Size<Pixels>,
     position: Position,
+}
+
+impl HudPlacement {
+    /// Where the window's top left corner goes: never off the monitor, however little of the game is on it.
+    fn origin(&self) -> Option<Point<Pixels>> {
+        let (monitor, area) = self.area?;
+        let (h, v) = self.position.anchor();
+        let along = |index: u8, start: Pixels, length: Pixels, own: Pixels| match index {
+            // The window carries its own margin.
+            0 => start,
+            1 => start + (length - own) / 2.,
+            _ => start + length - own,
+        };
+        let on = |at: Pixels, start: Pixels, length: Pixels, own: Pixels| at.min(start + length - own).max(start);
+        let x = along(h, area.origin.x, area.size.width, self.size.width);
+        let y = along(v, area.origin.y, area.size.height, self.size.height);
+        Some(point(
+            on(x, monitor.origin.x, monitor.size.width, self.size.width),
+            on(y, monitor.origin.y, monitor.size.height, self.size.height),
+        ))
+    }
 }
 
 struct Controller {
@@ -81,6 +111,10 @@ struct Controller {
     generation: u64,
     /// The game's window, for placing the HUD and giving focus back.
     game_window: Option<platform::WindowHandleRaw>,
+    /// Where that window was at the last look.
+    seen: Option<(DisplayId, Area)>,
+    /// Looks left at which to put the overlay on top again.
+    raises: u8,
     autostart: Option<bool>,
     /// Live processes that belong to a known game.
     processes: HashMap<u32, PathBuf>,
@@ -171,27 +205,31 @@ impl Controller {
         }
         // The list says what is running, even in the background.
         self.scanned = None;
-        let display = self.game_window.and_then(platform::display_of);
-        let screen = display.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display());
+        let seen = on_screen(self.game_window, cx);
         // On Linux a display is every monitor: the windows go on the game's.
-        let area = screen.as_ref().map(|screen| platform::area(self.game_window, screen.bounds()));
-        let options = if over_game && let (Some(screen), Some(area)) = (&screen, area) {
+        let monitor = seen.map(|(_, area)| area.monitor);
+        let over = seen.filter(|_| over_game).map(|(display, area)| {
+            let (bounds, on_game) = platform::menu_area(area.game.unwrap_or(area.monitor), area.monitor);
+            (display, bounds, on_game)
+        });
+        let on_game = over.is_some_and(|over| over.2);
+        let options = if let Some((display, bounds, _)) = over {
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(area)),
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
                 app_id: Some(APP_ID.into()),
                 titlebar: None,
                 kind: WindowKind::PopUp,
                 is_movable: false,
                 is_resizable: false,
                 is_minimizable: false,
-                display_id: Some(screen.id()),
+                display_id: Some(display),
                 // The panels are our own glass; around them the game shows through.
                 window_background: WindowBackgroundAppearance::Transparent,
                 ..Default::default()
             }
         } else {
             let wanted = size(px(1200.), px(800.));
-            let bounds = area.map_or_else(
+            let bounds = monitor.map_or_else(
                 || Bounds::centered(None, wanted, cx),
                 |area| Bounds::centered_at(area.center(), wanted),
             );
@@ -209,7 +247,8 @@ impl Controller {
             }
         };
         let state = self.state.clone();
-        let capture = self.game_window.filter(|_| over_game).map(Capture::start);
+        // Off the game's picture, glass showing it would not line up.
+        let capture = self.game_window.filter(|_| on_game).map(Capture::start);
         let opened = cx.open_window(options, move |window, cx| {
             let menu = cx.new(|cx| {
                 let mut menu = Menu::new(state.clone(), over_game, window, cx);
@@ -222,7 +261,8 @@ impl Controller {
         });
         self.generation += 1;
         let (me, generation) = (self.me.clone(), self.generation);
-        self.menu = Some(MenuWindow { handle: None, over_game, generation });
+        let (display, area) = (over.map(|over| over.0), over.map(|over| over.1));
+        self.menu = Some(MenuWindow { handle: None, over_game, on_game, display, area, generation });
         cx.spawn(async move |cx| {
             let opened = opened.await;
             cx.update(|cx| {
@@ -267,9 +307,44 @@ impl Controller {
         let position = tip.as_ref().map_or(hud.position, |tip| tip.position(hud.position));
         // The game may move to another monitor. The tray is on the main one.
         let game = self.game_window.filter(|_| !matches!(tip, Some(Tip::Closed { .. })));
-        let display = game.and_then(platform::display_of);
-        let screen = display.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display());
-        HudPlacement { tip, display, area: screen.map(|screen| platform::area(game, screen.bounds())), size, position }
+        let seen = on_screen(game, cx);
+        let area = seen.map(|(_, area)| (area.monitor, area.game.unwrap_or(area.monitor)));
+        HudPlacement { tip, display: seen.map(|seen| seen.0), area, size, position }
+    }
+
+    /// Keeps the menu over the game on the game's window.
+    fn sync_menu(&mut self, cx: &mut App) {
+        let Some(menu) = self.menu.as_mut().filter(|menu| menu.over_game) else { return };
+        let Some((display, area)) = on_screen(self.game_window, cx) else { return };
+        // Nothing to see of a minimised game: stay.
+        let Some(game) = area.game else { return };
+        let (bounds, on_game) = platform::menu_area(game, area.monitor);
+        // Between the game's picture and the monitor it waits for the next time it opens.
+        if on_game != menu.on_game || (menu.display, menu.area) == (Some(display), Some(bounds)) {
+            return;
+        }
+        let own = menu.handle.and_then(|handle| handle.update(cx, |_, window, _| platform::handle_of(window)).ok());
+        let Some(own) = own.flatten() else {
+            // Still opening: look again.
+            self.seen = None;
+            return;
+        };
+        // On another monitor the scale changes as the window gets there: put it in place once more.
+        if menu.display != Some(display) {
+            self.seen = None;
+        }
+        menu.area = (menu.display == Some(display)).then_some(bounds);
+        menu.display = Some(display);
+        cx.spawn(async move |_| platform::place(own, bounds.origin, Some(bounds.size), area.scale)).detach();
+    }
+
+    /// Puts the overlay and the tip back on top, without taking the keyboard from the game.
+    fn raise_huds(&self, cx: &mut App) {
+        for window in self.huds.iter().flatten().filter_map(|hud| hud.handle) {
+            if let Ok(Some(own)) = window.update(cx, |_, window, _| platform::handle_of(window)) {
+                cx.spawn(async move |_| platform::raise(own)).detach();
+            }
+        }
     }
 
     /// Says what there is to say now and then: which keys there are, that a recording began.
@@ -303,23 +378,23 @@ impl Controller {
         if self.huds[slot].as_ref().map(|h| &h.placement) == wanted.as_ref() {
             return;
         }
+        // Only somewhere else on the same monitor: move the window, as making another one would blink.
+        if let (Some(hud), Some(next)) = (&mut self.huds[slot], &wanted)
+            && (&hud.placement.tip, hud.placement.size, hud.placement.display) == (&next.tip, next.size, next.display)
+            && let Some(window) = hud.handle
+            && let Some(origin) = next.origin()
+            && let Ok((Some(own), scale)) =
+                window.update(cx, |_, window, _| (platform::handle_of(window), window.scale_factor()))
+        {
+            hud.placement = next.clone();
+            cx.spawn(async move |_| platform::place(own, origin, None, scale)).detach();
+            return;
+        }
         if let Some(window) = self.huds[slot].take().and_then(|h| h.handle) {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         }
         let Some(placement) = wanted else { return };
-        let screen = placement.display.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display());
-        let (Some(screen), Some(area)) = (screen, placement.area) else { return };
-        let (h, v) = placement.position.anchor();
-        let along = |index: u8, start: gpui::Pixels, length: gpui::Pixels, own: gpui::Pixels| match index {
-            // The window carries its own margin.
-            0 => start,
-            1 => start + (length - own) / 2.,
-            _ => start + length - own,
-        };
-        let origin = point(
-            along(h, area.origin.x, area.size.width, placement.size.width),
-            along(v, area.origin.y, area.size.height, placement.size.height),
-        );
+        let (Some(display), Some(origin)) = (placement.display, placement.origin()) else { return };
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds { origin, size: placement.size })),
             titlebar: None,
@@ -328,7 +403,7 @@ impl Controller {
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
-            display_id: Some(screen.id()),
+            display_id: Some(display),
             app_id: Some(APP_ID.into()),
             // No blur: it would cost GPU for the whole game.
             window_background: WindowBackgroundAppearance::Transparent,
@@ -399,11 +474,31 @@ impl Controller {
         }
         let state = self.state.read(cx);
         let focused = matches!(&state.current, Some((_, game)) if *game == pid);
-        if self.game_in_front(cx) && self.game_window != front.map(|f| f.0) {
+        let (was_focused, mut another) = (state.focused, false);
+        // By who is in front now: what the state says is from the last look, and the window may be someone else's.
+        let playing = focused || self.processes.get(&pid).is_some_and(|exe| !game::is_helper(exe));
+        if playing && self.game_window != front.map(|f| f.0) {
             self.game_window = front.map(|f| f.0);
             self.stale.set(true);
+            another = true;
         }
-        if focused != state.focused {
+        // The game may move, change size or leave fullscreen without anything else changing.
+        let over_game = self.menu.as_ref().is_some_and(|menu| menu.over_game);
+        if self.game_window.is_some() && (over_game || playing) {
+            let seen = on_screen(self.game_window, cx);
+            if self.seen != seen {
+                self.seen = seen;
+                self.stale.set(true);
+            }
+        }
+        if focused && (another || !was_focused) {
+            self.raises = RAISES;
+        }
+        if focused && self.raises > 0 {
+            self.raises -= 1;
+            self.raise_huds(cx);
+        }
+        if focused != was_focused {
             self.state.update(cx, |state, cx| {
                 state.focused = focused;
                 cx.notify();
@@ -476,7 +571,15 @@ impl Controller {
             self.autostart = Some(autostart);
         }
         self.sync_huds(cx);
+        self.sync_menu(cx);
     }
+}
+
+/// The game's display, and where to draw on it.
+fn on_screen(window: Option<platform::WindowHandleRaw>, cx: &App) -> Option<(DisplayId, Area)> {
+    let display = window.and_then(platform::display_of);
+    let screen = display.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display())?;
+    Some((screen.id(), platform::area(window, screen.bounds())))
 }
 
 fn run(controller: Rc<RefCell<Controller>>, cx: &mut App) {
@@ -651,6 +754,8 @@ fn main() {
                 me: Weak::new(),
                 generation: 0,
                 game_window: None,
+                seen: None,
+                raises: 0,
                 autostart: None,
                 processes: HashMap::new(),
                 module_checks: HashMap::new(),

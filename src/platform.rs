@@ -2,6 +2,8 @@
 
 use std::collections::HashSet;
 
+use gpui::{Bounds, Pixels, point, px, size};
+
 use crate::hotkeys::{Action, Shortcuts};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +26,50 @@ pub fn wanted(shortcuts: &Shortcuts, game_focused: bool, capturing: bool) -> Vec
         .filter(|(_, key, on)| *on && !key.is_empty())
         .map(|(action, key, _)| (action, key.clone()))
         .collect()
+}
+
+/// A rectangle as the system counts pixels: left, top, right and bottom.
+pub type Rect = [i32; 4];
+
+/// What two rectangles share, if anything.
+pub fn overlap(a: Rect, b: Rect) -> Option<Rect> {
+    let shared = [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])];
+    (shared[0] < shared[2] && shared[1] < shared[3]).then_some(shared)
+}
+
+/// What of a window's picture, `size` big and starting at `origin`, lies on `shown`, in the picture's own pixels.
+pub fn crop(shown: Rect, origin: [i32; 2], size: [i32; 2]) -> Option<Rect> {
+    let [x, y] = origin;
+    overlap([shown[0] - x, shown[1] - y, shown[2] - x, shown[3] - y], [0, 0, size[0], size[1]])
+}
+
+/// Where the app's windows go, in GPUI's pixels.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Area {
+    /// The whole monitor.
+    pub monitor: Bounds<Pixels>,
+    /// What of the game to draw over; none while there is nothing of it to see.
+    pub game: Option<Bounds<Pixels>>,
+    /// How many of the system's pixels one of GPUI's takes there.
+    pub scale: f32,
+}
+
+/// The `inside` of a game's window as far as its monitor shows it, in GPUI's pixels. `whole` is the monitor in those,
+/// for a game that covers it. None when minimised, or with no size or nothing on the monitor.
+pub fn covered(inside: Option<Rect>, monitor: Rect, scale: f32, whole: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+    let seen = overlap(inside?, monitor)?;
+    if seen == monitor {
+        return Some(whole);
+    }
+    let [left, top, right, bottom] = seen.map(|v| px(v as f32 / scale));
+    Some(Bounds { origin: point(left, top), size: size(right - left, bottom - top) })
+}
+
+/// Where the menu goes over a game, and whether that is on the game's picture. Not in a window smaller than the
+/// app's own can be: then it takes the monitor. A game that covers the monitor keeps it, however small it is.
+pub fn menu_area(game: Bounds<Pixels>, monitor: Bounds<Pixels>) -> (Bounds<Pixels>, bool) {
+    let fits = game.size.width >= px(880.) && game.size.height >= px(600.);
+    if fits || game == monitor { (game, true) } else { (monitor, false) }
 }
 
 pub struct TrayLabels {
@@ -75,11 +121,14 @@ mod windows_impl {
         time::Duration,
     };
 
-    use gpui::{Bounds, DisplayId, Pixels, Window};
+    use gpui::{Bounds, DisplayId, Pixels, Point, Size, Window};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::{
         Win32::{
-            Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError, HANDLE, HWND, WAIT_OBJECT_0},
+            Foundation::{
+                CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError, HANDLE, HWND, POINT, RECT,
+                WAIT_OBJECT_0,
+            },
             Graphics::{
                 Dwm::{
                     DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
@@ -88,7 +137,7 @@ mod windows_impl {
                 Dxgi::{
                     CreateDXGIFactory1, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIDevice, IDXGIFactory6,
                 },
-                Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
+                Gdi::{ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow},
             },
             System::{
                 Diagnostics::ToolHelp::{
@@ -107,9 +156,10 @@ mod windows_impl {
                     MapVirtualKeyW, SendInput, VIRTUAL_KEY,
                 },
                 WindowsAndMessaging::{
-                    GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, SWP_FRAMECHANGED,
-                    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW,
-                    SetWindowPos, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+                    GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+                    GetWindowThreadProcessId, HWND_TOPMOST, IsIconic, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+                    SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, WS_EX_LAYERED,
+                    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
                 },
             },
         },
@@ -184,11 +234,18 @@ mod windows_impl {
         HWND(handle as *mut c_void)
     }
 
+    /// The system's handle of one of the app's windows.
+    pub fn handle_of(window: &Window) -> Option<WindowHandleRaw> {
+        match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+            RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+            _ => None,
+        }
+    }
+
     /// Clicks go to whatever is underneath, and the window never takes focus or shows in Alt+Tab.
     pub fn make_click_through(window: &Window) {
-        let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
-        let RawWindowHandle::Win32(handle) = handle.as_raw() else { return };
-        let hwnd = hwnd(handle.hwnd.get());
+        let Some(handle) = handle_of(window) else { return };
+        let hwnd = hwnd(handle);
         let extra = WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
         // SAFETY: `hwnd` belongs to the live window borrowed above.
         unsafe {
@@ -238,9 +295,70 @@ mod windows_impl {
     /// Windows gives the menu the focus it asks for.
     pub fn take_focus(_: &Window) {}
 
-    /// The part of a display the app may cover: all of it.
-    pub fn area(_: Option<WindowHandleRaw>, screen: Bounds<Pixels>) -> Bounds<Pixels> {
-        screen
+    /// The inside of a window, unless it is minimised, and the monitor it is mostly on.
+    pub(super) fn window_rects(window: WindowHandleRaw) -> Option<(Option<super::Rect>, super::Rect)> {
+        let window = hwnd(window);
+        let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let (mut client, mut corner) = (RECT::default(), POINT::default());
+        // SAFETY: plain queries that fail on a window that is gone; `monitor` carries its own size.
+        unsafe {
+            if !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut monitor).as_bool() {
+                return None;
+            }
+            let seen = !IsIconic(window).as_bool()
+                && GetClientRect(window, &mut client).is_ok()
+                && ClientToScreen(window, &mut corner).as_bool();
+            let inside = seen.then(|| [corner.x, corner.y, corner.x + client.right, corner.y + client.bottom]);
+            let RECT { left, top, right, bottom } = monitor.rcMonitor;
+            Some((inside, [left, top, right, bottom]))
+        }
+    }
+
+    /// Where to draw for a game's window. `screen` is what GPUI says of its monitor.
+    pub fn area(window: Option<WindowHandleRaw>, screen: Bounds<Pixels>) -> super::Area {
+        let Some((inside, monitor)) = window.and_then(window_rects) else {
+            return super::Area { monitor: screen, game: Some(screen), scale: 1. };
+        };
+        let scale = (monitor[2] - monitor[0]) as f32 / f32::from(screen.size.width);
+        super::Area { monitor: screen, game: super::covered(inside, monitor, scale, screen), scale }
+    }
+
+    /// Moves one of the app's windows, and resizes it if asked, on top of the others that stay on top and without
+    /// giving it the keyboard. The window answers with messages: call it while GPUI is not busy.
+    pub fn place(window: WindowHandleRaw, origin: Point<Pixels>, new: Option<Size<Pixels>>, scale: f32) {
+        let window = hwnd(window);
+        let device = |v: Pixels| (f32::from(v) * scale).round() as i32;
+        let (mut outer, mut client, mut corner) = (RECT::default(), RECT::default(), POINT::default());
+        // SAFETY: plain calls that fail on a window that is gone.
+        unsafe {
+            if GetWindowRect(window, &mut outer).is_err()
+                || GetClientRect(window, &mut client).is_err()
+                || !ClientToScreen(window, &mut corner).as_bool()
+            {
+                return;
+            }
+            // Both are of the inside; the window may have a frame around it.
+            let x = device(origin.x) - (corner.x - outer.left);
+            let y = device(origin.y) - (corner.y - outer.top);
+            let (mut width, mut height, mut flags) = (0, 0, SWP_NOACTIVATE | SWP_NOSIZE);
+            if let Some(new) = new {
+                width = device(new.width) + (outer.right - outer.left) - client.right;
+                height = device(new.height) + (outer.bottom - outer.top) - client.bottom;
+                flags = SWP_NOACTIVATE;
+            }
+            if let Err(error) = SetWindowPos(window, Some(HWND_TOPMOST), x, y, width, height, flags) {
+                log::warn!("place window: {error}");
+            }
+        }
+    }
+
+    /// Puts a window back above the others that stay on top, as a borderless game may.
+    pub fn raise(window: WindowHandleRaw) {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        // SAFETY: fails on a window that is gone.
+        if let Err(error) = unsafe { SetWindowPos(hwnd(window), Some(HWND_TOPMOST), 0, 0, 0, 0, flags) } {
+            log::warn!("raise window: {error}");
+        }
     }
 
     /// Full paths of the libraries a process has loaded. Empty when Windows denies access.

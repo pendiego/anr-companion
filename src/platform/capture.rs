@@ -21,7 +21,7 @@ use windows::{
         SizeInt32,
     },
     Win32::{
-        Foundation::{HMODULE, HWND},
+        Foundation::{HMODULE, HWND, RECT},
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_HARDWARE,
             Direct3D11::{
@@ -30,6 +30,7 @@ use windows::{
                 D3D11_RESOURCE_MISC_GENERATE_MIPS, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
                 D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
             },
+            Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
             Dxgi::{
                 Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
                 IDXGIDevice,
@@ -44,7 +45,7 @@ use windows::{
     core::{Error, Interface as _, Result, factory},
 };
 
-use super::WindowHandleRaw;
+use super::{WindowHandleRaw, crop, overlap, windows_impl::window_rects};
 use crate::glass::Backdrop;
 
 /// Enough for glass to look alive; the game keeps the machine.
@@ -93,6 +94,26 @@ fn texture(device: &ID3D11Device, desc: &D3D11_TEXTURE2D_DESC) -> Result<ID3D11T
     texture.ok_or_else(Error::empty)
 }
 
+/// What of the captured picture the menu lies on: the game's inside, as far as its monitor shows it. The picture is
+/// of the whole window, title bar and borders included.
+fn lying(window: WindowHandleRaw, width: u32, height: u32) -> Option<D3D11_BOX> {
+    let (inside, monitor) = window_rects(window)?;
+    let shown = overlap(inside?, monitor)?;
+    let mut frame = RECT::default();
+    let (at, length) = ((&raw mut frame).cast(), size_of::<RECT>() as u32);
+    // SAFETY: the system writes a `RECT` of the length given.
+    unsafe { DwmGetWindowAttribute(HWND(window as *mut _), DWMWA_EXTENDED_FRAME_BOUNDS, at, length).ok()? };
+    let [left, top, right, bottom] = crop(shown, [frame.left, frame.top], [width as i32, height as i32])?;
+    Some(D3D11_BOX {
+        left: left as u32,
+        top: top as u32,
+        front: 0,
+        right: right as u32,
+        bottom: bottom as u32,
+        back: 1,
+    })
+}
+
 fn run(window: WindowHandleRaw, stop: &AtomicBool, latest: &Mutex<Option<Arc<Backdrop>>>) -> Result<()> {
     let (mut device, mut context) = (None::<ID3D11Device>, None::<ID3D11DeviceContext>);
     // SAFETY: this thread owns every object below; out-pointers outlive their calls.
@@ -130,6 +151,9 @@ fn run(window: WindowHandleRaw, stop: &AtomicBool, latest: &Mutex<Option<Arc<Bac
     session.SetIsBorderRequired(false)?;
     let _ = session.SetMinUpdateInterval(TimeSpan { Duration: INTERVAL.as_micros() as i64 * 10 });
 
+    let whole = D3D11_BOX { left: 0, top: 0, front: 0, right: width, bottom: height, back: 1 };
+    let mut part = lying(window, width, height).unwrap_or(whole);
+    let (width, height) = (part.right - part.left, part.bottom - part.top);
     let level = (0..).find(|level| width >> level <= MAX_WIDTH).unwrap_or(0);
     let (small_width, small_height) = ((width >> level).max(1), (height >> level).max(1));
     let chain = D3D11_TEXTURE2D_DESC {
@@ -175,12 +199,19 @@ fn run(window: WindowHandleRaw, stop: &AtomicBool, latest: &Mutex<Option<Arc<Bac
         if let Some(frame) = frame {
             let now = frame.ContentSize()?;
             resized = now.Width != size.Width || now.Height != size.Height;
+            if let Some(next) = lying(window, size.Width.max(1) as u32, size.Height.max(1) as u32) {
+                // Another size of the part needs other textures.
+                if (next.right - next.left, next.bottom - next.top) == (width, height) {
+                    part = next;
+                } else {
+                    resized = true;
+                }
+            }
             let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
             // SAFETY: the mapped rows are read before `Unmap`, inside the texture's bounds.
             let pixels = unsafe {
                 let source: ID3D11Texture2D = access.GetInterface()?;
-                let area = D3D11_BOX { left: 0, top: 0, front: 0, right: width, bottom: height, back: 1 };
-                context.CopySubresourceRegion(&mips, 0, 0, 0, 0, &source, 0, Some(&area));
+                context.CopySubresourceRegion(&mips, 0, 0, 0, 0, &source, 0, Some(&part));
                 context.GenerateMips(&view);
                 context.CopySubresourceRegion(&staging, 0, 0, 0, 0, &mips, level, None);
                 let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();

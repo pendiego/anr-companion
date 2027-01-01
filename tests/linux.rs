@@ -45,6 +45,18 @@ fn screenshot(name: &str) {
     assert!(Command::new("import").args(["-window", "root"]).arg(file).status().unwrap().success());
 }
 
+/// Left, top, right and bottom of the inside of a window.
+fn inside(window: u32) -> [i32; 4] {
+    let output = Command::new("xwininfo").args(["-id", &window.to_string()]).output().expect("xwininfo");
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let value = |key: &str| -> i32 {
+        let found = text.lines().find_map(|l| l.trim().strip_prefix(key));
+        found.unwrap_or_else(|| panic!("{text}")).trim().parse().unwrap()
+    };
+    let (x, y) = (value("Absolute upper-left X:"), value("Absolute upper-left Y:"));
+    [x, y, x + value("Width:"), y + value("Height:")]
+}
+
 /// The process whose window has the keyboard.
 fn focused_pid() -> Option<u32> {
     xdotool(&["getwindowfocus", "getwindowpid"]).parse().ok()
@@ -65,7 +77,7 @@ fn the_overlay_and_the_menu_work_over_a_wine_game() {
     let prefix = temp.join("prefix");
     let wine = Command::new("wine").arg(&exe).env("WINEPREFIX", &prefix).env("WINEDEBUG", "-all").env("WINEDLLOVERRIDES", "mscoree,mshtml=").spawn();
     let _notepad = Running(wine.expect("wine"));
-    let (_, pid) = wait_for("Wine window in front", || {
+    let (first_window, pid) = wait_for("Wine window in front", || {
         platform::foreground().filter(|&(_, pid)| platform::exe_of(pid).as_deref() == Some(&exe))
     });
     let modules = platform::modules(pid);
@@ -107,17 +119,26 @@ fn the_overlay_and_the_menu_work_over_a_wine_game() {
         xdotool(&["search", "--onlyvisible", "--class", platform::APP_ID]).lines().map(str::to_owned).collect()
     };
     let geometry_of = |window: &str| xdotool(&["getwindowgeometry", "--shell", window]);
+    let place_of = |window: &str| -> [i32; 4] {
+        let geometry = geometry_of(window);
+        let value = |key: &str| -> i32 {
+            geometry.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).unwrap().parse().unwrap()
+        };
+        [value("X"), value("Y"), value("WIDTH"), value("HEIGHT")]
+    };
+    // GPUI rounds a window up to an even width, and starts it two pixels to the right.
+    let in_corner = |window: &str, [_, top, right, _]: [i32; 4]| {
+        let [x, y, width, _] = place_of(window);
+        (x + width - right).abs() <= 2 && y == top
+    };
     // With its first numbers the overlay gets another window. The other one there is a tip, at the bottom.
     std::thread::sleep(Duration::from_secs(1));
-    let hud = wait_for("overlay", || windows().into_iter().find(|w| geometry_of(w).lines().any(|l| l == "Y=0")));
+    // The game is in a window: the overlay goes in the corner of its picture, not of the screen.
+    let picture = inside(first_window);
+    assert!(picture != [0, 0, 1280, 800], "notepad is not in a window");
+    let hud = wait_for("overlay", || windows().into_iter().find(|w| in_corner(w, picture)));
     screenshot("tip");
-    let geometry = geometry_of(&hud);
-    let value = |key: &str| -> i32 {
-        geometry.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).unwrap().parse().unwrap()
-    };
-    let (x, y, width, height) = (value("X"), value("Y"), value("WIDTH"), value("HEIGHT"));
-    // GPUI rounds a window up to an even width.
-    assert!((x + width - 1280).abs() <= 2 && y == 0, "top right: {geometry}");
+    let [x, y, width, height] = place_of(&hud);
     std::thread::sleep(Duration::from_secs(1));
     screenshot("overlay");
     let drawn = |name: &str, crop: &str| -> u32 {
@@ -131,6 +152,42 @@ fn the_overlay_and_the_menu_work_over_a_wine_game() {
     xdotool(&["mousemove", &(x + width / 2).to_string(), &(y + height / 2).to_string()]);
     let under = xdotool(&["getmouselocation", "--shell"]);
     assert!(!under.lines().any(|l| l == format!("WINDOW={hud}")), "the overlay takes the pointer: {under}");
+
+    // The game's window moves and changes size: the same overlay window goes with it.
+    let game_window = first_window.to_string();
+    let shape_game = |x: &str, y: &str, width: &str, height: &str| {
+        xdotool(&["windowsize", &game_window, width, height]);
+        xdotool(&["windowmove", &game_window, x, y]);
+        std::thread::sleep(Duration::from_secs(2));
+        inside(first_window)
+    };
+    let moved = shape_game("60", "90", "700", "420");
+    assert!(moved != picture, "the game did not move");
+    wait_for("overlay on the moved game", || in_corner(&hud, moved).then_some(()));
+    screenshot("moved");
+
+    // Big enough for the menu: it covers the game's picture, and follows it.
+    let big = shape_game("100", "60", "1000", "660");
+    xdotool(&["key", "ctrl+F11"]);
+    wait_for("menu with the keyboard", || (focused_pid() == Some(app_pid)).then_some(()));
+    std::thread::sleep(Duration::from_secs(2));
+    let covers = |picture: [i32; 4]| {
+        let [left, top, right, bottom] = picture;
+        windows().into_iter().any(|w| {
+            let [x, y, width, height] = place_of(&w);
+            (x - left).abs() <= 2 && y == top && (x + width - right).abs() <= 2 && y + height == bottom
+        })
+    };
+    wait_for("menu on the game", || covers(big).then_some(()));
+    screenshot("windowed");
+    let further = shape_game("180", "100", "960", "640");
+    wait_for("menu on the moved game", || covers(further).then_some(()));
+    xdotool(&["key", "Escape"]);
+    wait_for("game with the keyboard again", || {
+        (platform::foreground()?.1 == pid && focused_pid() != Some(app_pid)).then_some(())
+    });
+    // Too small for the menu: the rest goes as on a fullscreen game.
+    shape_game("60", "90", "700", "420");
 
     xdotool(&["key", "ctrl+F11"]);
     wait_for("menu with the keyboard", || (focused_pid() == Some(app_pid)).then_some(()));

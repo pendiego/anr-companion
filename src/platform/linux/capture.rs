@@ -22,7 +22,11 @@ use x11rb::{
     },
 };
 
-use crate::glass::Backdrop;
+use super::window_rects;
+use crate::{
+    glass::Backdrop,
+    platform::{Rect, crop, overlap},
+};
 
 /// Enough for glass to look alive; the game keeps the machine.
 const INTERVAL: Duration = Duration::from_millis(66);
@@ -77,10 +81,20 @@ fn run(window: u32, stop: &AtomicBool, latest: &Latest) -> Result<(), Box<dyn Er
         .ok_or("no picture format")?
         .format;
 
+    let root = x.setup().roots[screen].root;
+    // The menu lies on what the monitor shows of the window: only that goes behind the glass.
+    let lying = || {
+        let (inside, monitor) = window_rects(&x, root, Some(window))?;
+        let [left, top, right, bottom] = inside?;
+        crop(overlap([left, top, right, bottom], monitor)?, [left, top], [right - left, bottom - top])
+    };
+
     let mut shown: Option<Arc<Backdrop>> = None;
     while !stop.load(Ordering::Relaxed) {
         let shape = x.get_geometry(window)?.reply()?;
-        let (width, height) = (shape.width.max(1), shape.height.max(1));
+        let whole: Rect = [0, 0, shape.width.max(1).into(), shape.height.max(1).into()];
+        let [left, top, right, bottom] = lying().unwrap_or(whole);
+        let (width, height) = ((right - left) as u16, (bottom - top) as u16);
         let small_width = width.min(MAX_WIDTH);
         let small_height = (u32::from(height) * u32::from(small_width) / u32::from(width)).max(1) as u16;
         let (contents, small) = (x.generate_id()?, x.generate_id()?);
@@ -92,14 +106,22 @@ fn run(window: u32, stop: &AtomicBool, latest: &Latest) -> Result<(), Box<dyn Er
         x.render_create_picture(target, small, format, &CreatePictureAux::new())?.check()?;
         // Fixed point 16.16: where in the game's picture each small pixel comes from.
         let scale = ((u64::from(width) << 16) / u64::from(small_width)) as i32;
-        let matrix = Transform { matrix11: scale, matrix22: scale, matrix33: 1 << 16, ..Transform::default() };
+        let matrix = Transform {
+            matrix11: scale,
+            matrix13: left << 16,
+            matrix22: scale,
+            matrix23: top << 16,
+            matrix33: 1 << 16,
+            ..Transform::default()
+        };
         x.render_set_picture_transform(source, matrix)?.check()?;
         // ponytail: bilinear shimmers past half size; box-filter in steps if 4K frames look noisy behind the glass.
         x.render_set_picture_filter(source, b"bilinear", &[])?.check()?;
 
         while !stop.load(Ordering::Relaxed) {
             let now = x.get_geometry(window)?.reply()?;
-            if (now.width, now.height) != (shape.width, shape.height) {
+            let moved = lying().unwrap_or(whole) != [left, top, right, bottom];
+            if moved || (now.width, now.height) != (shape.width, shape.height) {
                 break;
             }
             x.render_composite(PictOp::SRC, source, NONE, target, 0, 0, 0, 0, 0, 0, small_width, small_height)?;

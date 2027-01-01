@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{Bounds, DisplayId, Pixels, Window, point, px, size};
+use gpui::{Bounds, DisplayId, Pixels, Point, Size, Window, point, px, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use x11rb::{
     CURRENT_TIME, NONE,
@@ -19,13 +19,15 @@ use x11rb::{
         shape::{ConnectionExt as _, SK, SO},
         xtest::ConnectionExt as _,
         xproto::{
-            AtomEnum, ClientMessageEvent, ClipOrdering, ConnectionExt as _, EventMask, InputFocus, KEY_PRESS_EVENT,
-            KEY_RELEASE_EVENT, MapState, PropMode,
+            AtomEnum, ClientMessageEvent, ClipOrdering, ConfigureWindowAux, ConnectionExt as _, EventMask, InputFocus,
+            KEY_PRESS_EVENT, KEY_RELEASE_EVENT, MapState, PropMode, StackMode,
         },
     },
     rust_connection::RustConnection,
     wrapper::ConnectionExt as _,
 };
+
+use crate::platform::{Area, Rect, covered};
 
 x11rb::atom_manager! {
     pub Atoms: AtomsCookie {
@@ -93,7 +95,8 @@ pub fn foreground() -> Option<(u32, u32)> {
     Some((window, server.pid(window)?))
 }
 
-fn id_of(window: &Window) -> Option<u32> {
+/// The server's id of one of the app's windows.
+pub fn handle_of(window: &Window) -> Option<u32> {
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
         _ => None,
@@ -102,7 +105,7 @@ fn id_of(window: &Window) -> Option<u32> {
 
 /// Clicks go to whatever is underneath: the window takes input nowhere.
 pub fn make_click_through(window: &Window) {
-    let (Some(server), Some(window)) = (server(), id_of(window)) else { return };
+    let (Some(server), Some(window)) = (server(), handle_of(window)) else { return };
     let done = server.x.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, window, 0, 0, &[]);
     if let Err(error) = done.map_err(|e| e.to_string()).and_then(|c| c.check().map_err(|e| e.to_string())) {
         log::warn!("click-through: {error}");
@@ -115,7 +118,7 @@ static MENU: AtomicU32 = AtomicU32::new(NONE);
 /// Gives the menu the keyboard and the pointer. A window manager ignores the usual request for a window it does
 /// not manage, and Wine only lets go of a grabbed pointer when `_NET_ACTIVE_WINDOW` changes.
 pub fn take_focus(window: &Window) {
-    let (Some(server), Some(menu)) = (server(), id_of(window)) else { return };
+    let (Some(server), Some(menu)) = (server(), handle_of(window)) else { return };
     MENU.store(menu, Ordering::Relaxed);
     std::thread::spawn(move || {
         let asked = Instant::now();
@@ -210,31 +213,62 @@ pub fn display_of(_: u32) -> Option<DisplayId> {
     Some(DisplayId::new(server()?.screen as u64))
 }
 
-/// The monitor a window is on, or the main one, in GPUI's pixels. `screen` is what GPUI says of the whole X screen.
-pub fn area(window: Option<u32>, screen: Bounds<Pixels>) -> Bounds<Pixels> {
-    let monitor = || {
-        let server = server()?;
-        let monitors = server.x.randr_get_monitors(server.root(), true).ok()?.reply().ok()?.monitors;
-        let centre = window.and_then(|window| {
-            let shape = server.x.get_geometry(window).ok()?.reply().ok()?;
-            let (x, y) = ((shape.width / 2) as i16, (shape.height / 2) as i16);
-            let at = server.x.translate_coordinates(window, server.root(), x, y).ok()?.reply().ok()?;
-            Some((i32::from(at.dst_x), i32::from(at.dst_y)))
-        });
-        let holds = |m: &&x11rb::protocol::randr::MonitorInfo| {
-            centre.is_some_and(|(x, y)| {
-                (0..i32::from(m.width)).contains(&(x - i32::from(m.x)))
-                    && (0..i32::from(m.height)).contains(&(y - i32::from(m.y)))
-            })
-        };
-        let found = monitors.iter().find(holds).or_else(|| monitors.iter().find(|m| m.primary)).or(monitors.first())?;
-        let width = server.x.setup().roots[server.screen].width_in_pixels;
-        let scale = f32::from(width) / f32::from(screen.size.width);
-        let scaled = |v: f32| px(v / scale);
-        Some(Bounds {
-            origin: point(scaled(found.x.into()), scaled(found.y.into())),
-            size: size(scaled(found.width.into()), scaled(found.height.into())),
+/// The inside of a window, unless it is not on show, and the monitor holding its centre or else the main one.
+pub(crate) fn window_rects(x: &RustConnection, root: u32, window: Option<u32>) -> Option<(Option<Rect>, Rect)> {
+    let monitors = x.randr_get_monitors(root, true).ok()?.reply().ok()?.monitors;
+    let shape = window.and_then(|window| {
+        let shown = x.get_window_attributes(window).ok()?.reply().ok()?.map_state == MapState::VIEWABLE;
+        let size = x.get_geometry(window).ok()?.reply().ok()?;
+        let at = x.translate_coordinates(window, root, 0, 0).ok()?.reply().ok()?;
+        let [left, top] = [at.dst_x, at.dst_y].map(i32::from);
+        Some(([left, top, left + i32::from(size.width), top + i32::from(size.height)], shown))
+    });
+    let rect = |m: &x11rb::protocol::randr::MonitorInfo| {
+        let [left, top] = [m.x, m.y].map(i32::from);
+        [left, top, left + i32::from(m.width), top + i32::from(m.height)]
+    };
+    let holds = |m: &&x11rb::protocol::randr::MonitorInfo| {
+        shape.is_some_and(|([left, top, right, bottom], _)| {
+            let ((x, y), m) = (((left + right) / 2, (top + bottom) / 2), rect(m));
+            (m[0]..m[2]).contains(&x) && (m[1]..m[3]).contains(&y)
         })
     };
-    monitor().unwrap_or(screen)
+    let found = monitors.iter().find(holds).or_else(|| monitors.iter().find(|m| m.primary)).or(monitors.first())?;
+    Some((shape.filter(|shape| shape.1).map(|shape| shape.0), rect(found)))
+}
+
+/// Where to draw for a game's window. `screen` is what GPUI says of the whole X screen.
+pub fn area(window: Option<u32>, screen: Bounds<Pixels>) -> Area {
+    let found = || {
+        let server = server()?;
+        let width = server.x.setup().roots[server.screen].width_in_pixels;
+        let scale = f32::from(width) / f32::from(screen.size.width);
+        Some((window_rects(&server.x, server.root(), window)?, scale))
+    };
+    let Some(((inside, monitor), scale)) = found() else {
+        return Area { monitor: screen, game: Some(screen), scale: 1. };
+    };
+    let [left, top, right, bottom] = monitor.map(|v| px(v as f32 / scale));
+    let whole = Bounds { origin: point(left, top), size: size(right - left, bottom - top) };
+    let game = if window.is_some() { covered(inside, monitor, scale, whole) } else { Some(whole) };
+    Area { monitor: whole, game, scale }
+}
+
+/// Moves one of the app's windows, and resizes it if asked, on top of the others.
+pub fn place(window: u32, origin: Point<Pixels>, new: Option<Size<Pixels>>, scale: f32) {
+    let Some(server) = server() else { return };
+    let device = |v: Pixels| (f32::from(v) * scale).round() as i32;
+    let mut to = ConfigureWindowAux::new().x(device(origin.x)).y(device(origin.y)).stack_mode(StackMode::ABOVE);
+    if let Some(new) = new {
+        to = to.width(device(new.width) as u32).height(device(new.height) as u32);
+    }
+    let _ = server.x.configure_window(window, &to);
+    let _ = server.x.flush();
+}
+
+/// Puts a window back above the others, as a game may have gone over it.
+pub fn raise(window: u32) {
+    let Some(server) = server() else { return };
+    let _ = server.x.configure_window(window, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+    let _ = server.x.flush();
 }

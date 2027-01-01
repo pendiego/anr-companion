@@ -92,7 +92,9 @@ It needs X11 or Xwayland, and works on a Steam Deck in Desktop Mode only.
 
 ## Overlay
 
-Select **Borderless Window** in the game's display settings, or the overlay cannot appear.
+Select **Borderless Window** or windowed mode in the game's display settings: over exclusive fullscreen the overlay
+cannot appear. With the game in a window, the overlay and the menu stay on it and follow it. In a window smaller than
+880 × 600, the menu opens over the whole screen.
 
 | Shortcut | Action |
 | --- | --- |

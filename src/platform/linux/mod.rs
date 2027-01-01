@@ -18,7 +18,11 @@ pub(super) use portal::Portal;
 pub use process::{
     environment_readable, exe_of, hidden, modules, outside, processes, variable, wine_prefix, wineserver_runs,
 };
-pub use x11::{area, display_of, display_works, foreground, make_click_through, press, restore_foreground, take_focus};
+pub(super) use x11::window_rects;
+pub use x11::{
+    area, display_of, display_works, foreground, handle_of, make_click_through, place, press, raise,
+    restore_foreground, take_focus,
+};
 
 pub type WindowHandleRaw = u32;
 

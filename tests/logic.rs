@@ -1940,3 +1940,64 @@ fn a_very_long_picture_is_made_small_too() {
         assert_eq!(((copy.width(), copy.height()), loaded.dimensions()), (kept, shown), "{size:?}");
     }
 }
+
+fn logical(x: f32, y: f32, width: f32, height: f32) -> gpui::Bounds<gpui::Pixels> {
+    gpui::Bounds { origin: gpui::point(gpui::px(x), gpui::px(y)), size: gpui::size(gpui::px(width), gpui::px(height)) }
+}
+
+#[test]
+fn the_windows_follow_the_games_window() {
+    use anr_companion::platform::{covered, menu_area};
+    let (monitor, whole) = ([0, 0, 1920, 1080], logical(0., 0., 1920., 1080.));
+    let in_window = covered(Some([320, 211, 1600, 931]), monitor, 1., whole).unwrap();
+    assert!(in_window == logical(320., 211., 1280., 720.));
+
+    // A second monitor, to the right of the first or to its left.
+    let second = logical(1920., 0., 2560., 1440.);
+    let there = covered(Some([2240, 200, 3520, 920]), [1920, 0, 4480, 1440], 1., second).unwrap();
+    assert!(there == logical(2240., 200., 1280., 720.));
+    let left = covered(Some([-1600, 100, -320, 820]), [-1920, 0, 0, 1080], 1., logical(-1920., 0., 1920., 1080.));
+    assert!(left == Some(logical(-1600., 100., 1280., 720.)));
+
+    // At 150% GPUI counts two pixels for every three of the system.
+    let (large, scaled) = ([0, 0, 3840, 2160], logical(0., 0., 2560., 1440.));
+    let window = covered(Some([300, 150, 2220, 1230]), large, 1.5, scaled).unwrap();
+    assert!(window == logical(200., 100., 1280., 720.));
+
+    // Partly off the screen: only what shows.
+    let out = covered(Some([-200, 500, 1080, 1220]), monitor, 1., whole).unwrap();
+    assert!(out == logical(0., 500., 1080., 580.));
+
+    // A fullscreen game, even one a little bigger than the monitor: exactly the monitor, as before.
+    for inside in [monitor, [-8, -8, 1928, 1088]] {
+        assert!(covered(Some(inside), monitor, 1., whole) == Some(whole));
+    }
+
+    // Minimised, with no size, or nowhere to be seen: nothing to place on.
+    for inside in [None, Some([500, 500, 500, 500]), Some([-32000, -32000, -31840, -31972])] {
+        assert!(covered(inside, monitor, 1., whole).is_none(), "{inside:?}");
+    }
+
+    // The menu goes on the picture only where the app's smallest window fits.
+    assert!(menu_area(in_window, whole) == (in_window, true));
+    assert!(menu_area(logical(10., 10., 880., 600.), whole).1);
+    for small in [logical(10., 10., 879., 900.), logical(10., 10., 1200., 599.), logical(10., 10., 640., 360.)] {
+        assert!(menu_area(small, whole) == (whole, false));
+    }
+    // A monitor smaller than that is still all the game's.
+    let tiny = logical(0., 0., 800., 480.);
+    assert!(menu_area(tiny, tiny) == (tiny, true));
+}
+
+#[test]
+fn the_glass_shows_what_lies_under_the_menu() {
+    use anr_companion::platform::crop;
+    // The picture of a window starts at its frame; the title bar and the borders are not under the menu.
+    assert_eq!(crop([321, 211, 1601, 931], [320, 180], [1282, 752]), Some([1, 31, 1281, 751]));
+    // Fullscreen: the whole picture.
+    assert_eq!(crop([0, 0, 1920, 1080], [0, 0], [1920, 1080]), Some([0, 0, 1920, 1080]));
+    // Half off the screen to the left: the half that shows.
+    assert_eq!(crop([0, 100, 640, 820], [-640, 100], [1280, 720]), Some([640, 0, 1280, 720]));
+    // A picture that has not caught up with the window yet.
+    assert_eq!(crop([900, 900, 1000, 1000], [0, 0], [800, 600]), None);
+}
