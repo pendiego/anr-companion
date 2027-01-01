@@ -690,7 +690,8 @@ fn settings_survive_a_change_of_package() {
     let upscaler = read("dx12");
     let settings = game::settings(InstallKind::Standalone, &old);
     game::restore(kind, &new, &settings);
-    assert_eq!(["sr", "rr", "fg", "max_generated", "dx12"].map(read), ["0", "1", "None", "2", &upscaler]);
+    // A limit on its own stays a limit behind OptiScaler.
+    assert_eq!(["sr", "rr", "fg", "multiplier", "dx12"].map(read), ["0", "1", "None", "limit2", &upscaler]);
     // Back on, too.
     IniFile::update(&sr, &[(None, "fg", "1")]).unwrap();
     game::restore(kind, &new, &game::settings(InstallKind::Standalone, &old));
@@ -785,6 +786,58 @@ fn game_fields_write_the_right_files() {
     assert_eq!(get("FGNvngxReplacement").as_deref(), Some("Apex Neural Rendering"));
     field("fps_limit").write(&layout, "0").unwrap();
     assert_eq!(field("fps_limit").read(&layout).as_deref(), Some("auto"));
+}
+
+#[test]
+fn a_chosen_multiplier_replaces_what_the_game_asks_for() {
+    let t = Temp::new("multiplier");
+    let install = |dir: &str| {
+        let base = format!("{dir}/OptiScaler/custom/Apex Neural Rendering");
+        t.fixture(&format!("{base}/dlss/anr_sr.ini"), "anr_sr.ini");
+        let fg = t.fixture(&format!("{base}/dlssg/nr_fg.ini"), "nr_fg.ini");
+        let opti = t.fixture(&format!("{dir}/OptiScaler.ini"), "OptiScaler.ini");
+        (Layout::of(&t.0.join(dir), InstallKind::OptiScaler), fg, opti)
+    };
+    let (layout, fg, opti) = install("game");
+    let field = fields(InstallKind::OptiScaler).find(|f| f.id == "multiplier").unwrap();
+    let read = |layout: &Layout| field.read(layout).unwrap();
+    let files = || {
+        let forced = IniFile::load(&opti).unwrap();
+        let limit = IniFile::load(&fg).unwrap().get(None, "max_generated").unwrap().to_owned();
+        // XeSS has a key of the same name.
+        assert_eq!(forced.get(Some("XeFG"), "OverrideInterpolationCount"), Some("auto"));
+        (forced.get(Some("DLSSG"), "OverrideInterpolationCount").unwrap().to_owned(), limit)
+    };
+    let both = |forced: &str, limit: &str| (forced.to_owned(), limit.to_owned());
+
+    assert_eq!(read(&layout), "auto");
+    for count in ["1", "2", "3", "4", "5"] {
+        field.write(&layout, count).unwrap();
+        assert_eq!((read(&layout), files()), (count.to_owned(), both(count, count)));
+    }
+    field.write(&layout, "auto").unwrap();
+    assert_eq!((read(&layout), files()), ("auto".to_owned(), both("auto", "5")));
+
+    // The limit the app wrote before: the game still chooses, and it shows as that. No number is forced by itself.
+    IniFile::update(&fg, &[(None, "max_generated", "1")]).unwrap();
+    assert_eq!((read(&layout), files()), ("limit1".to_owned(), both("auto", "1")));
+    assert!(!field.offers("limit1", None) && field.offers("1", None) && field.offers("auto", None));
+    let (other, ..) = install("again");
+    game::restore(InstallKind::OptiScaler, &other, &game::settings(InstallKind::OptiScaler, &layout));
+    assert_eq!(read(&other), "limit1");
+
+    // ANR on its own has only the limit: it goes there and back.
+    let ini = t.fixture("alone/anr/anr.ini", "anr.ini");
+    let alone = Layout::of(&t.0.join("alone"), InstallKind::Standalone);
+    let limit = || IniFile::load(&ini).unwrap().get(None, "max_generated").unwrap().to_owned();
+    for (chosen, carried) in [("2", "2"), ("limit3", "3"), ("auto", "5")] {
+        field.write(&layout, chosen).unwrap();
+        game::restore(InstallKind::Standalone, &alone, &game::settings(InstallKind::OptiScaler, &layout));
+        assert_eq!(limit(), carried);
+    }
+    field.write(&layout, "2").unwrap();
+    game::restore(InstallKind::OptiScaler, &layout, &game::settings(InstallKind::Standalone, &alone));
+    assert_eq!((read(&layout), files()), ("auto".to_owned(), both("auto", "5")));
 }
 
 #[test]
@@ -898,12 +951,18 @@ fn anr_1_installs_keep_their_names_and_are_never_updated() {
 
     let layout = state.games[0].layout();
     let ids: Vec<_> = fields(InstallKind::BetaOptiScaler).map(|f| f.id).collect();
-    assert!(!ids.contains(&"sr") && ids.contains(&"max_generated") && ids.contains(&"fg"));
+    assert!(!ids.contains(&"sr") && ids.contains(&"multiplier") && !ids.contains(&"max_generated") && ids.contains(&"fg"));
     let fg = fields(InstallKind::BetaOptiScaler).find(|f| f.id == "fg").unwrap();
     fg.write(&layout, "Apex Neural Rendering").unwrap();
     let ini = IniFile::load(&opti).unwrap();
     assert_eq!(ini.get(Some("FrameGen"), "FGNvngxReplacement"), Some("Apex Neural Rendering FG"));
     assert_eq!(fg.read(&layout).as_deref(), Some("Apex Neural Rendering"));
+    let multiplier = fields(InstallKind::BetaOptiScaler).find(|f| f.id == "multiplier").unwrap();
+    multiplier.write(&layout, "1").unwrap();
+    let ini = IniFile::load(&opti).unwrap();
+    assert_eq!(ini.get(Some("DLSSG"), "OverrideInterpolationCount"), Some("1"));
+    assert_eq!(multiplier.read(&layout).as_deref(), Some("1"));
+    assert_eq!(IniFile::load(&layout.fg.unwrap()).unwrap().get(None, "max_generated"), Some("1"));
 }
 
 fn package(t: &Temp, entries: &[&str]) -> (PathBuf, String) {

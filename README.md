@@ -36,6 +36,8 @@
 - **Covers:** The app uses the ones your launchers already have on your PC, and never downloads any. Choose your own with **Change cover** on the game's page.
 - **One-click ANR:** Install, update, and remove ANR. The app finds the right folder and the right package.
 - **Settings for each game:** Super resolution, ray reconstruction, frame generation, quality, and OptiScaler.
+- **Multiplier:** With OptiScaler, the number you choose replaces the one the game asks for, after a restart of the
+  game. Without it, the number is only a limit: set the game to the same value.
 - **Compatibility check:** See whether ANR works in a game, and why it is not running when it is not.
 - **Overlay:** A number, a pill or a card over the game, with FPS, 1% low, ANR cost and a live frame-time graph.
 - **Menu in the game:** One key opens a panel at the side, to change the features, the multiplier and the overlay, or to record and capture frames, without leaving the game.

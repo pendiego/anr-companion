@@ -534,9 +534,18 @@ pub const FIELDS: &[Field] = &[
         group: Group::Features,
         ..opti("fg", "FrameGen", "FGNvngxReplacement", Control::OptiFrameGen)
     },
-    field("max_generated", Group::FrameGen, FG, "max_generated", Control::Choice(&[
-        ("1", "2X"), ("2", "3X"), ("3", "4X"), ("4", "5X"), ("5", "6X"),
-    ])),
+    Field { applies: Applies::Standalone, ..field("max_generated", Group::FrameGen, FG, "max_generated",
+        Control::Choice(&[("1", "2X"), ("2", "3X"), ("3", "4X"), ("4", "5X"), ("5", "6X")])) },
+    // ANR's limit is only announced to the game, which may go on asking for more: OptiScaler can replace what it asks.
+    // This one writes ANR's limit too, so that the two never disagree.
+    Field {
+        group: Group::FrameGen,
+        ..opti("multiplier", "DLSSG", "OverrideInterpolationCount", Control::Choice(&[
+            ("auto", "@choice.game"), ("limit1", "@choice.up_to_2x"), ("limit2", "@choice.up_to_3x"),
+            ("limit3", "@choice.up_to_4x"), ("limit4", "@choice.up_to_5x"), ("1", "2X"), ("2", "3X"), ("3", "4X"),
+            ("4", "5X"), ("5", "6X"),
+        ]))
+    },
     field("hud_input", Group::FrameGen, FG, "hud_input", Control::Choice(&[
         ("auto", "@choice.auto"), ("backbuffer", "@choice.compat"),
     ])),
@@ -609,6 +618,10 @@ impl Field {
 
     /// The same for one choice of the option.
     pub fn offers(&self, choice: &str, vendor: Option<u32>) -> bool {
+        // Only tells what is set already: nobody picks it.
+        if choice.starts_with("limit") {
+            return false;
+        }
         let only = match choice {
             "dlss" => gpu::NVIDIA,
             // In DirectX 11, XeSS itself only runs on Intel; `xess_12` goes through DirectX 12.
@@ -644,11 +657,14 @@ impl Field {
         applies
             && (!kind.is_beta()
                 || self.files == OPTI
-                || matches!(self.id, "max_generated" | "scene_cut" | "path" | "nits_per_unit"))
+                || matches!(self.id, "scene_cut" | "path" | "nits_per_unit"))
     }
 
     /// The raw value in the first file that has the key.
     pub fn read(&self, layout: &Layout) -> Option<String> {
+        if self.id == "multiplier" {
+            return multiplier(layout);
+        }
         self.files.iter().find_map(|&file| {
             let ini = IniFile::load(layout.path(file)?).ok()?;
             let value = ini.get(self.section, self.key)?;
@@ -658,6 +674,9 @@ impl Field {
 
     /// Writes a value the UI chose. Errors carry the file that could not be written.
     pub fn write(&self, layout: &Layout, value: &str) -> Result<(), (PathBuf, io::Error)> {
+        if self.id == "multiplier" {
+            return set_multiplier(layout, value);
+        }
         let apex = APEX.0;
         let named = if value == apex && layout.is_beta() { BETA_APEX } else { value };
         let changes: Vec<(Option<&str>, &str, &str)> = match self.control {
@@ -685,6 +704,40 @@ impl Field {
     }
 }
 
+/// OptiScaler's override wins over what the game asks for. Without one the game picks, and a lower limit of ANR's is
+/// shown with it.
+fn multiplier(layout: &Layout) -> Option<String> {
+    let value = |file, section, key| Some(IniFile::load(layout.path(file)?).ok()?.get(section, key)?.to_owned());
+    let forced = value(File::Opti, Some("DLSSG"), "OverrideInterpolationCount");
+    if let Some(count) = forced.as_ref().filter(|count| *count != "auto") {
+        return Some(count.clone());
+    }
+    let limit = value(File::Fg, None, "max_generated");
+    match limit.as_deref() {
+        Some(limit @ ("1" | "2" | "3" | "4")) => Some(format!("limit{limit}")),
+        _ => forced.or(limit).map(|_| "auto".to_owned()),
+    }
+}
+
+/// `auto` leaves the choice to the game, a number forces it and `limit<n>` only lowers what the game may choose.
+fn set_multiplier(layout: &Layout, value: &str) -> Result<(), (PathBuf, io::Error)> {
+    let (forced, limit) = match value.strip_prefix("limit") {
+        Some(limit) => ("auto", limit),
+        None if value == "auto" => ("auto", "5"),
+        None => (value, value),
+    };
+    let changes = [
+        (File::Opti, Some("DLSSG"), "OverrideInterpolationCount", forced),
+        (File::Fg, None, "max_generated", limit),
+    ];
+    for (file, section, key, value) in changes {
+        if let Some(path) = layout.path(file) {
+            IniFile::update(path, &[(section, key, value)]).map_err(|e| (path.to_owned(), e))?;
+        }
+    }
+    Ok(())
+}
+
 pub fn fields(kind: InstallKind) -> impl Iterator<Item = &'static Field> {
     FIELDS.iter().filter(move |f| f.applies_to(kind))
 }
@@ -694,10 +747,30 @@ pub fn settings(kind: InstallKind, layout: &Layout) -> Vec<(&'static str, String
     fields(kind).filter_map(|f| Some((f.id, f.read(layout)?))).collect()
 }
 
+/// The value for an option among those of another install. The multiplier is one option for ANR on its own and
+/// another behind OptiScaler.
+fn carried(id: &str, settings: &[(&str, String)]) -> Option<String> {
+    let find = |id: &str| settings.iter().find(|(other, _)| *other == id).map(|(_, value)| value.as_str());
+    let same = find(id).map(str::to_owned);
+    match id {
+        // A limit stays a limit: nothing gets forced that the player did not force.
+        "multiplier" => same.or_else(|| match find("max_generated")? {
+            "5" => Some("auto".to_owned()),
+            limit @ ("1" | "2" | "3" | "4") => Some(format!("limit{limit}")),
+            _ => None,
+        }),
+        "max_generated" => same.or_else(|| match find("multiplier")? {
+            "auto" => Some("5".to_owned()),
+            value => Some(value.strip_prefix("limit").unwrap_or(value).to_owned()),
+        }),
+        _ => same,
+    }
+}
+
 /// Writes what [`settings`] read, where this install has the same option.
 pub fn restore(kind: InstallKind, layout: &Layout, settings: &[(&str, String)]) {
     for field in fields(kind) {
-        let Some((_, value)) = settings.iter().find(|(id, _)| *id == field.id) else { continue };
+        let Some(value) = carried(field.id, settings) else { continue };
         let value = match (field.control, value.as_str()) {
             // On its own, ANR spells this switch as a number.
             (Control::OptiFrameGen, "0") => "None",

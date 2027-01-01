@@ -327,8 +327,14 @@ field.max_generated.label:
   en: "Multiplier limit"
   pt-BR: "Limite do multiplicador"
 field.max_generated.help:
-  en: "The most the game can ask for."
-  pt-BR: "O máximo que o jogo pode pedir."
+  en: "The most the game can ask for. Set the game to the same value."
+  pt-BR: "O máximo que o jogo pode pedir. Escolha o mesmo valor no jogo."
+field.multiplier.label:
+  en: "Multiplier"
+  pt-BR: "Multiplicador"
+field.multiplier.help:
+  en: "A number replaces what the game asks for. Applies after the game restarts."
+  pt-BR: "Um número substitui o que o jogo pede. Vale depois de reiniciar o jogo."
 field.hud_input.label:
   en: "Game HUD"
   pt-BR: "HUD do jogo"
@@ -467,6 +473,36 @@ field.sharpness.help:
 choice.auto:
   en: "Automatic"
   pt-BR: "Automático"
+choice.game:
+  en: "Game's choice"
+  pt-BR: "Escolha do jogo"
+choice.game.short:
+  en: "Game"
+  pt-BR: "Jogo"
+choice.up_to_2x:
+  en: "Game's choice, up to 2X"
+  pt-BR: "Escolha do jogo, até 2X"
+choice.up_to_2x.short:
+  en: "≤2X"
+  pt-BR: "≤2X"
+choice.up_to_3x:
+  en: "Game's choice, up to 3X"
+  pt-BR: "Escolha do jogo, até 3X"
+choice.up_to_3x.short:
+  en: "≤3X"
+  pt-BR: "≤3X"
+choice.up_to_4x:
+  en: "Game's choice, up to 4X"
+  pt-BR: "Escolha do jogo, até 4X"
+choice.up_to_4x.short:
+  en: "≤4X"
+  pt-BR: "≤4X"
+choice.up_to_5x:
+  en: "Game's choice, up to 5X"
+  pt-BR: "Escolha do jogo, até 5X"
+choice.up_to_5x.short:
+  en: "≤5X"
+  pt-BR: "≤5X"
 choice.compat:
   en: "Compatibility"
   pt-BR: "Compatibilidade"

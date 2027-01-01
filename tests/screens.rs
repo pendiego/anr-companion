@@ -13,6 +13,7 @@ use anr_companion::{
     config::{GameConfig, HudStyle, Language},
     game::{Game, InstallKind},
     glass::Backdrop,
+    ini::IniFile,
     gpu::{self, Card, Load, Reading},
     install::Release,
     state::AppState,
@@ -349,6 +350,16 @@ fn screens() {
         h.menu(&format!("{lang}-running-all-settings"), &state, (1280., 720.), true, |menu, _, cx| {
             menu.show_everything(cx)
         });
+        // Behind OptiScaler with a lower limit and no number forced: the most the quick panel has to hold.
+        h.cx.update(|cx| {
+            state.update(cx, |state, _| {
+                let layout = state.games.iter().find(|game| game.name == "Hogwarts Legacy").unwrap().layout();
+                IniFile::update(&layout.fg.unwrap(), &[(None, "max_generated", "1")]).unwrap();
+                state.current = Some(("test:Hogwarts Legacy".into(), 1));
+            })
+        });
+        h.menu(&format!("{lang}-running-over-game-limit"), &state, (1280., 720.), true, |_, _, _| {});
+        h.cx.update(|cx| state.update(cx, |state, _| state.current = Some((running.into(), 1))));
         h.menu(&format!("{lang}-running-library"), &state, (1200., 800.), false, |_, _, _| {});
         h.menu(&format!("{lang}-running-small"), &state, (880., 600.), false, |menu, _, cx| {
             menu.select(running.into(), cx)

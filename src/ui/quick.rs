@@ -81,18 +81,25 @@ impl Menu {
         let features = div().flex_none().flex().gap(px(8.)).children(
             fields.iter().filter(|field| field.group == Group::Features).map(|field| self.tile(&game.id, field, cx)),
         );
-        let limit = fields.iter().find(|field| field.id == "max_generated").and_then(|field| {
+        let limit = fields.iter().find(|field| matches!(field.id, "multiplier" | "max_generated")).and_then(|field| {
             let Control::Choice(options) = field.control else { return None };
-            let options: Vec<(&'static str, SharedString)> =
-                options.iter().map(|&(value, name)| (value, name.into())).collect();
             let now = self.values.get(field.id).and_then(|value| value.as_deref());
+            let options: Vec<(&'static str, SharedString)> = options
+                .iter()
+                .filter(|option| field.offers(option.0, vendor) || now == Some(option.0))
+                // Up to seven share a narrow panel: words have a short form.
+                .map(|&(value, name)| match name.strip_prefix('@') {
+                    Some(key) => (value, widgets::tr(&format!("{key}.short")).into()),
+                    None => (value, name.into()),
+                })
+                .collect();
             let now = options.iter().map(|option| option.0).find(|value| Some(*value) == now);
             let (menu, id, field) = (cx.entity().downgrade(), game.id.clone(), *field);
             let pick = move |value: &'static str, _: &mut Window, cx: &mut gpui::App| {
                 let _ = menu.update(cx, |menu, cx| menu.write(&id, field, value, cx));
             };
             let picker = widgets::segmented("limit", &options, now, true, pick, &self.liquid("limit"), cx);
-            Some(self.choice(t!("field.max_generated.label").into_owned(), picker))
+            Some(self.choice(widgets::tr(&format!("field.{}.label", field.id)), picker))
         });
         let style = self.style_picker("quick-style", cx);
         let style = self.choice(t!("quick.overlay").into_owned(), style);
