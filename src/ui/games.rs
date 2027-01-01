@@ -375,10 +375,10 @@ impl Menu {
         let header = div()
             .flex_none()
             .flex()
-            .items_end()
-            .justify_between()
-            .gap(px(16.))
-            .child(div().flex_1().min_w_0().child(title.child(game.name.clone())).child(widgets::caption(subtitle)))
+            .flex_col()
+            .items_start()
+            .gap(px(8.))
+            .child(div().w_full().child(title.child(game.name.clone())).child(widgets::caption(subtitle)))
             .children(tabs);
 
         let mut body = div()
