@@ -40,10 +40,10 @@ pub fn set_card(card: &Card) {
     let _ = CARD.set(format!("{} ({})", card.name, card.driver));
 }
 
-/// Whether somebody who last used version `seen` still has to hear about reports: they came in 0.1.4, and only
+/// Whether somebody who last used version `seen` still has to hear about reports: they came in 0.2.0, and only
 /// new users take the tour that asks. Settings from before 0.1.2 name no version.
 pub fn never_asked(seen: &str) -> bool {
-    seen.is_empty() || newer("v0.1.4", seen)
+    seen.is_empty() || newer("v0.2.0", seen)
 }
 
 /// What a report has, where it goes and how to see it, for the user. The same page is on GitHub.

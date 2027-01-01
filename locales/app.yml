@@ -945,8 +945,8 @@ preferences.auto_update:
   en: "ANR by itself"
   pt-BR: "ANR automaticamente"
 preferences.auto_update_help:
-  en: "Only while the game is closed. Your settings stay."
-  pt-BR: "Só com o jogo fechado. Suas configurações ficam."
+  en: "Only while the game is closed, and never in games with anti-cheat or online only."
+  pt-BR: "Só com o jogo fechado, e nunca em jogos com anti-cheat ou só online."
 update.available:
   en: "ANR %{version} is available."
   pt-BR: "O ANR %{version} está disponível."

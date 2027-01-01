@@ -10,7 +10,7 @@ They exist because most problems never reach the developer: the app fails on one
 | --- | --- |
 | The error | `install: folder not found: <path>` |
 | For a crash, the line of the app's code | `src/state.rs:120` |
-| The app's version | `0.1.3` |
+| The app's version | `0.2.0` |
 | Your system, by name only | `windows` or `linux` |
 | Your graphics card and its driver | `GeForce RTX 4070 (32.0.15.6094)` |
 | The time, and a random number for the report | |

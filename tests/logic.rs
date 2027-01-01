@@ -1957,10 +1957,10 @@ fn error_reports_are_off_until_the_user_turns_them_on() {
 /// The tour asks new users. Who comes from a version without reports hears about them once, after the update.
 #[test]
 fn an_update_from_before_error_reports_asks_about_them() {
-    for seen in ["", "0.1.2", "0.1.3"] {
+    for seen in ["", "0.1.3", "0.1.10"] {
         assert!(report::never_asked(seen), "{seen}");
     }
-    for seen in ["0.1.4", "0.1.10", "0.2.0"] {
+    for seen in ["0.2.0", "0.2.1", "0.10.0"] {
         assert!(!report::never_asked(seen), "{seen}");
     }
 }

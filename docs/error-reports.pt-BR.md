@@ -10,7 +10,7 @@ Eles existem porque a maioria dos problemas nunca chega ao desenvolvedor: o app 
 | --- | --- |
 | O erro | `install: folder not found: <path>` |
 | Se o app fechou sozinho, a linha do código dele | `src/state.rs:120` |
-| A versão do app | `0.1.3` |
+| A versão do app | `0.2.0` |
 | O seu sistema, só o nome | `windows` ou `linux` |
 | A sua placa de vídeo e o driver dela | `GeForce RTX 4070 (32.0.15.6094)` |
 | A hora, e um número aleatório do relatório | |
