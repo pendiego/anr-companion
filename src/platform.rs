@@ -183,8 +183,8 @@ mod windows_impl {
             },
             UI::{
                 Input::KeyboardAndMouse::{
-                    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC,
-                    MapVirtualKeyW, SendInput, VIRTUAL_KEY,
+                    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
+                    MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VIRTUAL_KEY,
                 },
                 WindowsAndMessaging::{
                     GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
@@ -433,7 +433,8 @@ mod windows_impl {
                 log::warn!("key not pressed: the game is not in front");
                 return;
             }
-            for flags in [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP] {
+            let own = if crate::hotkeys::extended(key) { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+            for flags in [own, own | KEYEVENTF_KEYUP] {
                 // SAFETY: the structure is the keyboard's, as its type says, and its size is given.
                 unsafe {
                     let code = MapVirtualKeyW(key.into(), MAPVK_VK_TO_VSC) as u16;

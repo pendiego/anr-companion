@@ -815,7 +815,7 @@ fn a_chosen_multiplier_replaces_what_the_game_asks_for() {
     assert_eq!(read(&layout), "auto");
     for count in ["1", "2", "3", "4", "5"] {
         field.write(&layout, count).unwrap();
-        assert_eq!((read(&layout), files()), (count.to_owned(), both(count, count)));
+        assert_eq!((read(&layout), files()), (count.to_owned(), both(count, "5")));
     }
     field.write(&layout, "auto").unwrap();
     assert_eq!((read(&layout), files()), ("auto".to_owned(), both("auto", "5")));
@@ -824,7 +824,7 @@ fn a_chosen_multiplier_replaces_what_the_game_asks_for() {
     let blocked = opti.with_file_name("OptiScaler.ini.tmp");
     fs::create_dir(&blocked).unwrap();
     assert_eq!(field.write(&layout, "1").unwrap_err().0, opti);
-    assert_eq!((read(&layout), files()), ("limit1".to_owned(), both("auto", "1")));
+    assert_eq!((read(&layout), files()), ("auto".to_owned(), both("auto", "5")));
     fs::remove_dir(&blocked).unwrap();
 
     // The limit the app wrote before: the game still chooses, and it shows as that. No number is forced by itself.
@@ -835,6 +835,12 @@ fn a_chosen_multiplier_replaces_what_the_game_asks_for() {
     game::restore(InstallKind::OptiScaler, &other, &game::settings(InstallKind::OptiScaler, &layout));
     assert_eq!(read(&other), "limit1");
 
+    // A number forced by an earlier version, with its limit: the same number, and nothing is rewritten.
+    IniFile::update(&fg, &[(None, "max_generated", "2")]).unwrap();
+    IniFile::update(&opti, &[(Some("DLSSG"), "OverrideInterpolationCount", "2")]).unwrap();
+    game::restore(InstallKind::OptiScaler, &layout, &game::settings(InstallKind::OptiScaler, &layout));
+    assert_eq!((read(&layout), files()), ("2".to_owned(), both("2", "2")));
+
     // ANR on its own has only the limit: it goes there and back.
     let ini = t.fixture("alone/anr/anr.ini", "anr.ini");
     let alone = Layout::of(&t.0.join("alone"), InstallKind::Standalone);
@@ -843,6 +849,13 @@ fn a_chosen_multiplier_replaces_what_the_game_asks_for() {
         field.write(&layout, chosen).unwrap();
         game::restore(InstallKind::Standalone, &alone, &game::settings(InstallKind::OptiScaler, &layout));
         assert_eq!(limit(), carried);
+    }
+    // OptiScaler's menu also writes off and 7X: they show as they are, and ANR on its own keeps its limit.
+    for count in ["0", "6"] {
+        IniFile::update(&opti, &[(Some("DLSSG"), "OverrideInterpolationCount", count)]).unwrap();
+        assert_eq!(read(&layout), count);
+        game::restore(InstallKind::Standalone, &alone, &game::settings(InstallKind::OptiScaler, &layout));
+        assert_eq!(limit(), "5");
     }
     field.write(&layout, "2").unwrap();
     game::restore(InstallKind::OptiScaler, &layout, &game::settings(InstallKind::Standalone, &alone));
@@ -971,7 +984,7 @@ fn anr_1_installs_keep_their_names_and_are_never_updated() {
     let ini = IniFile::load(&opti).unwrap();
     assert_eq!(ini.get(Some("DLSSG"), "OverrideInterpolationCount"), Some("1"));
     assert_eq!(multiplier.read(&layout).as_deref(), Some("1"));
-    assert_eq!(IniFile::load(&layout.fg.unwrap()).unwrap().get(None, "max_generated"), Some("1"));
+    assert_eq!(IniFile::load(&layout.fg.unwrap()).unwrap().get(None, "max_generated"), Some("5"));
 }
 
 fn package(t: &Temp, entries: &[&str]) -> (PathBuf, String) {
@@ -1135,6 +1148,11 @@ fn shortcuts_refuse_conflicts_and_spell_keys() {
     assert_eq!(hotkeys::opti_key(""), "-1");
     assert_eq!(hotkeys::dll_key("F24"), "F24");
     assert_eq!(hotkeys::dll_key("Home"), "0x24");
+    // Pressed for the game, these would otherwise be the numeric pad's.
+    let extended = |name| hotkeys::extended(hotkeys::vk(name).unwrap());
+    let navigation = ["Insert", "Delete", "Home", "End", "PageUp", "PageDown", "Left", "Up", "Right", "Down"];
+    assert!(navigation.into_iter().all(extended));
+    assert!(!["F11", "A", "Escape", "Enter", "Space"].into_iter().any(extended));
     assert_eq!(hotkeys::chord(true, false, false, "f11").as_deref(), Some("Ctrl+F11"));
     assert_eq!(hotkeys::chord(false, false, false, "pageup").as_deref(), Some("PageUp"));
     assert_eq!(hotkeys::chord(false, false, false, "f").as_deref(), Some("F"));

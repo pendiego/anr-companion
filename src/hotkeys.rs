@@ -90,6 +90,12 @@ pub fn vk(key: &str) -> Option<u16> {
     }
 }
 
+/// The navigation keys of their own block, which Windows tells from the numeric pad's by a flag: Page Up to the arrows,
+/// Insert and Delete.
+pub fn extended(vk: u16) -> bool {
+    matches!(vk, 0x21..=0x28 | 0x2D | 0x2E)
+}
+
 fn key_part(chord: &str) -> &str {
     chord.rsplit('+').next().unwrap_or_default()
 }

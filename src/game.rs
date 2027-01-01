@@ -636,7 +636,7 @@ pub const FIELDS: &[Field] = &[
     Field { applies: Applies::Standalone, ..field("max_generated", Group::FrameGen, FG, "max_generated",
         Control::Choice(&[("1", "2X"), ("2", "3X"), ("3", "4X"), ("4", "5X"), ("5", "6X")])) },
     // ANR's limit is only announced to the game, which may go on asking for more: OptiScaler can replace what it asks.
-    // This one writes ANR's limit too, so that the two never disagree.
+    // This one writes ANR's limit too, so that no old limit holds back what is chosen here.
     Field {
         group: Group::FrameGen,
         ..opti("multiplier", "DLSSG", "OverrideInterpolationCount", Control::Choice(&[
@@ -819,11 +819,11 @@ fn multiplier(layout: &Layout) -> Option<String> {
 }
 
 /// `auto` leaves the choice to the game, a number forces it and `limit<n>` only lowers what the game may choose.
+/// Only that one brings ANR's limit down: a game opened at the top lets OptiScaler's menu change a number while it runs.
 fn set_multiplier(layout: &Layout, value: &str) -> Result<(), (PathBuf, io::Error)> {
     let (forced, limit) = match value.strip_prefix("limit") {
         Some(limit) => ("auto", limit),
-        None if value == "auto" => ("auto", "5"),
-        None => (value, value),
+        None => (value, "5"),
     };
     // OptiScaler's file goes last: if either write fails, the screen still shows what OptiScaler will force.
     let changes = [
@@ -861,7 +861,11 @@ fn carried(id: &str, settings: &[(&str, String)]) -> Option<String> {
         }),
         "max_generated" => same.or_else(|| match find("multiplier")? {
             "auto" => Some("5".to_owned()),
-            value => Some(value.strip_prefix("limit").unwrap_or(value).to_owned()),
+            // OptiScaler's menu also has off and 7X, which ANR's limit cannot say.
+            value => match value.strip_prefix("limit").unwrap_or(value) {
+                count @ ("1" | "2" | "3" | "4" | "5") => Some(count.to_owned()),
+                _ => None,
+            },
         }),
         _ => same,
     }
