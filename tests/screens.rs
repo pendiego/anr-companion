@@ -1401,6 +1401,10 @@ fn pad_dialog() {
 fn pad_unknown() {
     let mut h = Harness::new("unknown");
     let w = h.pad_menu(PadCase::UnknownMultiplier);
+    h.shot("ring-glass", w);
+    h.keys(w, &["down", "enter"]);
+    h.shot("ring-tile", w);
+    h.keys(w, &["up"]);
     let ini = h.root.join("games-En/Hogwarts Legacy/OptiScaler.ini");
     let before = fs::read(&ini).unwrap();
     h.keys(w, &["up"; 3]);
@@ -1409,4 +1413,82 @@ fn pad_unknown() {
     assert!(fs::read(&ini).unwrap() == before, "left changed unknown value");
     h.keys(w, &["right"]);
     assert_eq!(IniFile::load(&ini).unwrap().get(Some("DLSSG"), "OverrideInterpolationCount"), Some("auto"));
+}
+
+#[test]
+fn radio_choices() {
+    struct Choice(bool);
+    impl Render for Choice {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let view = cx.entity();
+            anr_companion::ui::widgets::segmented(
+                "language", "Language".into(),
+                &[(false, "English".into()), (true, "Português".into())], Some(self.0), true,
+                move |choice, _, cx| view.update(cx, |this, cx| {
+                    this.0 = choice;
+                    cx.notify();
+                }),
+                &Default::default(), cx,
+            )
+        }
+    }
+
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let mut app = gpui::TestAppContext::single();
+    app.update(|cx| {
+        rust_i18n::set_locale("en");
+        gpui_component::init(cx);
+        theme::init(cx);
+    });
+    let (_, cx) = app.add_window_view(|_, _| Choice(false));
+    cx.simulate_accessibility_activation();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.focus_next(cx);
+    });
+    for value in ["English", "Português"] {
+        let json = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.debug_a11y_tree_json().unwrap()
+        });
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        let group = &nodes[tree["gpui_focus"].as_str().unwrap()];
+        assert_eq!(group["aria"]["role"], "RadioGroup");
+        assert_eq!(group["aria"]["label"], "Language");
+        assert_eq!(group["aria"]["value"], value);
+        for name in ["English", "Português"] {
+            let option = nodes.values().find(|n| n["aria"]["role"] == "RadioButton" && n["aria"]["label"] == name);
+            assert_eq!(option.unwrap()["aria"]["toggled"], if name == value { "True" } else { "False" });
+        }
+        assert!(nodes.values().any(|n| n["aria"]["role"] == "Status" && n["aria"]["label"] == value));
+        cx.update(|window, cx| anr_companion::pad::send("right", window, cx));
+    }
+}
+
+#[test]
+fn switch_focus_ring() {
+    use anr_companion::ui::material::Toggle;
+    struct Switches;
+    impl Render for Switches {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().bg(rgb(0x202020)).flex().items_center().justify_center().gap(px(30.))
+                .child(Toggle::new("off", false, "Off", |_, _, _| {}))
+                .child(Toggle::new("on", true, "On", |_, _, _| {}))
+        }
+    }
+    let mut h = Harness::new("switch-ring");
+    let w = h.cx.open_window(size(px(240.), px(96.)), |window, cx| {
+        let view = cx.new(|_| Switches);
+        cx.new(|cx| Root::new(view, window, cx))
+    }).unwrap().into();
+    let mut tracks = Vec::new();
+    for name in ["off", "on"] {
+        h.keys(w, &["tab"]);
+        h.shot(&format!("ring-{name}"), w);
+        let image = h.cx.capture_screenshot(w).unwrap();
+        let scale = image.width() / 240;
+        tracks.push(image.get_pixel(94 * scale, 48 * scale)[0]);
+    }
+    assert!(tracks[0].abs_diff(tracks[1]) < 5, "focus filled the off switch: {tracks:?}");
 }

@@ -93,7 +93,8 @@ impl Menu {
             });
         };
         let chosen = Some(cfg.style).filter(|_| !cfg.hidden);
-        widgets::segmented(id, &options, Some(chosen), true, pick, &self.liquid(id), cx)
+        let name = widgets::tr(if id == "style" { "overlay.appearance" } else { "quick.overlay" });
+        widgets::segmented(id, name, &options, Some(chosen), true, pick, &self.liquid(id), cx)
     }
 
     pub(super) fn overlay_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

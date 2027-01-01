@@ -501,6 +501,34 @@ impl Toggle {
     }
 }
 
+// A shadow would also fill the transparent parts of the control.
+fn ring(radius: f32) -> gpui::Div {
+    div().absolute().inset(px(-3.)).rounded(px(radius + 3.)).border_2().border_color(theme::TEXT)
+        .child(div().absolute().inset_0().rounded(px(radius + 1.)).border_1().border_color(theme::INK))
+}
+
+#[derive(IntoElement)]
+pub(super) struct FocusFrame {
+    pub id: &'static str,
+    pub control: gpui::Stateful<gpui::Div>,
+    pub radius: f32,
+    pub value: Option<SharedString>,
+}
+
+impl RenderOnce for FocusFrame {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let key = (ElementId::from(self.id), "frame");
+        let focus = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle()).read(cx).clone();
+        let focused = focus.is_focused(window);
+        self.control.track_focus(&focus.tab_index(0).tab_stop(true))
+            .when(focused && window.last_input_was_keyboard(), |d| d.child(ring(self.radius)))
+            .when(focused && window.is_a11y_active(), |d| d.when_some(self.value, |d, value| {
+                d.child(gpui_component::live_region::LiveRegion::new("choice", value)
+                    .absolute().size_0().overflow_hidden())
+            }))
+    }
+}
+
 const TRACK: [f32; 2] = [46., 26.];
 const KNOB: f32 = 20.;
 const THUMB: f32 = 18.;
@@ -513,7 +541,10 @@ impl RenderOnce for Toggle {
         });
         let motion = motion.read(cx).clone();
         let (on_change, on_white) = (self.on_change, self.on_white);
+        let key = (self.id.clone(), "switch-focus");
+        let focus = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle()).read(cx).clone();
         BaseSwitch::new(self.id)
+            .track_focus(&focus)
             .checked(on)
             .accessibility_label(self.name.clone())
             .on_change(move |next, _, window, cx| on_change(next, window, cx))
@@ -521,10 +552,7 @@ impl RenderOnce for Toggle {
             .items_center()
             .gap(px(10.))
             .rounded(px(13.))
-            .focus_visible(|s| s.shadow(vec![
-                shadow(0., 0., 2., black(0.95)),
-                shadow(0., 0., 4., white(0.95)),
-            ]))
+            .when(focus.is_focused(window) && window.last_input_was_keyboard(), |s| s.child(ring(13.)))
             .child(
                 canvas(
                     |_, _, _| (),
@@ -617,7 +645,7 @@ impl RenderOnce for Knob {
                                 .ml(px(-THUMB / 2.))
                                 .size(px(THUMB))
                                 .rounded_full()
-                                .when(focused, |this| this.shadow(vec![shadow(0., 0., 3., white(0.95))]))
+                                .when(focused, |this| this.child(ring(THUMB / 2.)))
                                 // The base thumb keeps the press to itself for the drag: listen before it.
                                 .capture_any_mouse_down(move |_, window, cx| press(window, cx))
                                 .capture_any_mouse_up(move |_, window, cx| release(window, cx))

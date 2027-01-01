@@ -971,6 +971,9 @@ update.failed:
 update.not_restored:
   en: "%{error}\nThe previous files could not all be put back (%{lost}). A copy is in %{copy}"
   pt-BR: "%{error}\nNem todos os arquivos anteriores voltaram (%{lost}). Há uma cópia em %{copy}"
+install.version:
+  en: "ANR version"
+  pt-BR: "Versão do ANR"
 install.v2:
   en: "ANR 2.0"
   pt-BR: "ANR 2.0"

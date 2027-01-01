@@ -130,8 +130,10 @@ impl Menu {
             let pick = move |value: &'static str, _: &mut Window, cx: &mut gpui::App| {
                 let _ = menu.update(cx, |menu, cx| menu.write(&id, field, value, cx));
             };
-            let picker = widgets::segmented("limit", &options, now, true, pick, &self.liquid("limit"), cx);
-            let label = small(widgets::tr(&format!("field.{}.label", field.id)));
+            let name = widgets::tr(&format!("field.{}.label", field.id));
+            let picker =
+                widgets::segmented("limit", name.clone(), &options, now, true, pick, &self.liquid("limit"), cx);
+            let label = small(name);
             let row = div().flex().items_center().justify_between().child(label).children(adjust.take());
             Some(div().flex_none().flex().flex_col().gap(px(4.)).child(row).child(picker))
         });
@@ -170,6 +172,8 @@ impl Menu {
             .child(
                 div()
                     .id("quick-body")
+                    // Leave room for the focus outline outside the first and last controls.
+                    .mx(px(-4.)).px(px(4.))
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll().track_scroll(&self.scroll)
@@ -200,7 +204,7 @@ impl Menu {
         let state = t!(if on { "quick.on" } else { "quick.off" }).into_owned();
         let id = id.to_owned();
         let tile = if on { widgets::bright(18.) } else { widgets::surface(18.) };
-        tile.id(field.id)
+        let control = tile.id(field.id)
             .flex_1()
             .min_w_0()
             .h(px(if compact { 66. } else { 84. }))
@@ -208,14 +212,9 @@ impl Menu {
             .flex()
             .flex_col()
             .justify_between()
-            .tab_index(0)
             .role(gpui::Role::Switch)
             .aria_label(name)
             .aria_toggled(if on { gpui::Toggled::True } else { gpui::Toggled::False })
-            .focus_visible(|d| d.shadow(vec![
-                super::material::shadow(0., 0., 3., theme::TEXT.into()),
-                super::material::shadow(0., 0., 1., theme::INK.into()),
-            ]))
             .on_click(cx.listener(move |menu, _, _, cx| menu.turn_field(&id, field, !on, cx)))
             .child(Icon::new(games::feature_icon(field.id)).size(px(18.)))
             .child(
@@ -232,6 +231,7 @@ impl Menu {
                             .line_height(px(14.))
                             .when(on, |d| d.text_color(theme::INK_MUTED)),
                     ),
-            )
+            );
+        super::material::FocusFrame { id: field.id, control, radius: 18., value: None }
     }
 }

@@ -206,7 +206,10 @@ impl Render for Form {
                 ))
             });
             form = form
-                .child(widgets::segmented("version", &options, Some(self.beta), true, pick, &self.versions, cx))
+                .child(widgets::segmented(
+                    "version", widgets::tr("install.version"), &options, Some(self.beta), true, pick,
+                    &self.versions, cx,
+                ))
                 .child(widgets::caption(format!("{what} {how}")))
                 .child(
                     widgets::surface(16.)

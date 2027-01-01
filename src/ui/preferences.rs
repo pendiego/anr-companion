@@ -216,7 +216,10 @@ impl Menu {
         let pick = move |language, _: &mut Window, cx: &mut App| {
             let _ = menu.update(cx, |menu, cx| menu.set_language(language, cx));
         };
-        widgets::segmented("language", &options, Some(language), true, pick, &self.liquid("language"), cx)
+        widgets::segmented(
+            "language", widgets::tr("preferences.language"), &options, Some(language), true, pick,
+            &self.liquid("language"), cx,
+        )
     }
 
     /// A switch of the app's own settings.

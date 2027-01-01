@@ -128,7 +128,7 @@ The button requires OptiScaler and a menu shortcut. You can change the default k
 
 On Windows, hold **View + Menu** (Xbox) or **Create + Options** (DualSense and DualSense Edge) for half a second
 to open or close the panel with a game from your library in front. On DualShock 4, hold **Share + Options**.
-Use the D-pad or left stick to move, **A / ✕** to select and **B / ○** to go back or close.
+Use the D-pad or left stick to move, **A / ✕** to select and **B / ○** to close.
 Use **LB / RB** or **L1 / R1** to move between controls. Use the keyboard for text and shortcut entry.
 Some games still respond to the controller while the menu is open.
 Turn controller support on or off in **Shortcuts**. If you turn it off using the controller, it stays active until you close the menu.

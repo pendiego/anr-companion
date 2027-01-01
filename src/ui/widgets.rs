@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, App, BoxShadow, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement, SharedString,
-    Styled, Window, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Icon,
@@ -200,6 +200,7 @@ pub fn chip(id: impl Into<gpui::ElementId>, on: bool, check: bool, cx: &App) -> 
 /// A groove of mutually exclusive choices. A white drop flows to the chosen one. `fill` shares out all the width.
 pub fn segmented<T: Copy + PartialEq + 'static>(
     id: &'static str,
+    name: String,
     options: &[(T, SharedString)],
     selected: Option<T>,
     fill: bool,
@@ -209,10 +210,13 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
 ) -> AnyElement {
     let values: Vec<_> = options.iter().map(|o| o.0).collect();
     let pick = on_select.clone();
-    div()
+    let value = options.iter().find(|o| Some(o.0) == selected).map(|o| o.1.clone());
+    let control = div()
         .id(format!("choices-{id}"))
-        .tab_index(0)
-        .focus_visible(|d| d.shadow(vec![super::material::shadow(0., 0., 2., theme::TEXT.into())]))
+        .role(gpui::Role::RadioGroup)
+        .aria_label(name)
+        .aria_orientation(gpui::Orientation::Horizontal)
+        .when_some(value.clone(), |d, text| d.aria_value(text))
         .on_key_down(move |event, window, cx| {
             let key = event.keystroke.key.as_str();
             if event.keystroke.modifiers.modified() {
@@ -250,12 +254,13 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
                     .px(px(if fill { 4. } else { 16. }))
                     .when(fill, |b| b.w_full())
                     .rounded(px(16.))
-                    .aria_selected(chosen)
+                    .role(gpui::Role::RadioButton)
+                    .toggled(chosen)
                     .labelled(13., label.clone())
                     .on_click(move |_, window, cx| on_select(value, window, cx)),
             )
-        }))
-        .into_any_element()
+        }));
+    super::material::FocusFrame { id, control, radius: 20., value }.into_any_element()
 }
 
 /// Nothing to show: a cover without a game, why, and the way out.

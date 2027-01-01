@@ -387,7 +387,10 @@ impl Menu {
             let pick = move |tab, _: &mut Window, cx: &mut gpui::App| {
                 let _ = menu.update(cx, |menu, cx| menu.show_tab(tab, cx));
             };
-            widgets::segmented("tabs", &tabs, Some(self.tab), false, pick, &self.liquid("tabs"), cx)
+            widgets::segmented(
+                "tabs", widgets::tr("games.settings"), &tabs, Some(self.tab), false, pick,
+                &self.liquid("tabs"), cx,
+            )
         });
         let title = div()
             .text_size(px(if wide { 30. } else { 24. }))
