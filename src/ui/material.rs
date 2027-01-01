@@ -554,13 +554,14 @@ impl RenderOnce for Toggle {
 /// A slider: a dark groove, a white fill and a drop that swells while held.
 #[derive(IntoElement)]
 pub struct Knob {
+    field: &'static str,
     state: Entity<SliderState>,
     name: SharedString,
 }
 
 impl Knob {
-    pub fn new(state: &Entity<SliderState>, name: impl Into<SharedString>) -> Knob {
-        Knob { state: state.clone(), name: name.into() }
+    pub fn new(field: &'static str, state: &Entity<SliderState>, name: impl Into<SharedString>) -> Knob {
+        Knob { field, state: state.clone(), name: name.into() }
     }
 }
 
@@ -568,7 +569,9 @@ impl RenderOnce for Knob {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.state.entity_id();
         let at = self.state.read(cx).percentage().end;
-        let focus = window.use_keyed_state(("knob-focus", id), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+        // Saving a step reloads the file and replaces the slider entity.
+        let key = (gpui::ElementId::from(self.field), "knob-focus");
+        let focus = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle()).read(cx).clone();
         let focused = focus.is_focused(window) && window.last_input_was_keyboard();
         let held = window.use_keyed_state(("knob-held", id), cx, |_, _| false);
         let motion = window.use_keyed_state(("knob-motion", id), cx, |_, _| Rc::new(RefCell::new(Motion::default())));

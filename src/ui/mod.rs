@@ -129,7 +129,27 @@ impl Menu {
         state: Entity<AppState>, over_game: bool, window: &mut Window, cx: &mut Context<Self>, windows: bool,
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("games.search").into_owned()));
+        let handle = window.window_handle();
         let subscriptions = vec![
+            cx.on_focus_lost(window, |menu, window, cx| {
+                if !window.has_active_dialog(cx) && window.focused(cx).is_none() {
+                    menu.focus.focus(window, cx);
+                }
+            }),
+            // Dialogs live outside Menu. Let inputs handle arrows first, then use Root's trapped tab order.
+            gpui::App::observe_keystrokes(cx, move |event, window, cx| {
+                if event.action.is_some() || event.keystroke.modifiers.modified()
+                    || window.window_handle() != handle || !window.has_active_dialog(cx)
+                {
+                    return;
+                }
+                let key = match event.keystroke.key.as_str() {
+                    "up" => "shift-tab",
+                    "down" => "tab",
+                    _ => return,
+                };
+                window.defer(cx, move |window, cx| crate::pad::send(key, window, cx));
+            }),
             cx.subscribe(&search, |menu, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     menu.cursor = 0;
@@ -385,6 +405,9 @@ impl Menu {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if window.context_stack().iter().any(|context| context.contains("PopupMenu")) {
+            return;
+        }
         if self.onboarding.is_some() {
             // An open dialog has the keys: Escape closes it, not the tour.
             if !window.has_active_dialog(cx) {

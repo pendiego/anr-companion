@@ -29,7 +29,7 @@ use gpui::{
     AnyView, AnyWindowHandle, AppContext as _, Context, Entity, HeadlessAppContext, InputEvent as _, IntoElement,
     ParentElement, Render, RenderImage, Styled, Window, div, img, point, px, rgb, size,
 };
-use gpui_component::Root;
+use gpui_component::{Root, WindowExt as _};
 
 fn out(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/screens");
@@ -1265,4 +1265,148 @@ fn controller_settings() {
             h.cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
         }
     }
+}
+
+enum PadCase {
+    Advanced,
+    Install,
+    UnknownMultiplier,
+}
+
+impl Harness {
+    fn pad_menu(&mut self, case: PadCase) -> AnyWindowHandle {
+        let game = match case {
+            PadCase::Advanced => "Cyberpunk 2077",
+            PadCase::Install => "The Witcher 3: Wild Hunt Complete Edition",
+            PadCase::UnknownMultiplier => "Hogwarts Legacy",
+        };
+        let state = self.state(Language::En);
+        let id = format!("test:{game}");
+        self.cx.update(|cx| state.update(cx, |s, _| {
+            s.current = Some((id.clone(), 1));
+            s.pad = Some(anr_companion::pad::PadKind::Xbox);
+        }));
+        let mut menu = None;
+        let install = matches!(case, PadCase::Install);
+        let advanced = matches!(case, PadCase::Advanced);
+        if matches!(case, PadCase::UnknownMultiplier) {
+            let path = self.root.join("games-En/Hogwarts Legacy/OptiScaler.ini");
+            IniFile::update(&path, &[(Some("DLSSG"), "OverrideInterpolationCount", "99")]).unwrap();
+        }
+        let window = self.cx.open_window(size(px(880.), px(600.)), |window, cx| {
+            let view = cx.new(|cx| Menu::for_platform(state, true, window, cx, true));
+            view.update(cx, |menu, cx| menu.set_backdrop(frame(880, 600), cx));
+            if advanced || install {
+                view.update(cx, |menu, cx| {
+                    menu.show_everything(cx);
+                    menu.select(id.clone(), cx);
+                    if advanced {
+                        menu.show_tab(Tab::Advanced, cx);
+                    }
+                });
+            }
+            menu = Some(view.clone());
+            cx.new(|cx| Root::new(view, window, cx))
+        }).unwrap().into();
+        self.keys(window, &[]);
+        if install {
+            self.cx.update_window(window, |_, window, cx| {
+                menu.unwrap().update(cx, |menu, cx| menu.open_install(id, window, cx));
+            }).unwrap();
+            self.keys(window, &[]);
+        }
+        window
+    }
+
+    fn keys(&mut self, w: AnyWindowHandle, keys: &[&'static str]) {
+        for key in keys.iter().copied().map(Some).chain([None]) {
+            self.cx.run_until_parked();
+            self.cx.update_window(w, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                if let Some(key) = key {
+                    anr_companion::pad::send(key, window, cx);
+                }
+            }).unwrap();
+        }
+        self.cx.run_until_parked();
+    }
+
+    fn focus(&mut self, w: AnyWindowHandle) -> gpui::FocusHandle {
+        self.cx.update_window(w, |_, window, cx| window.focused(cx).expect("lost focus")).unwrap()
+    }
+}
+
+#[test]
+fn pad_slider() {
+    let mut h = Harness::new("slider");
+    let w = h.pad_menu(PadCase::Advanced);
+    h.keys(w, &["up"]);
+    let next = h.focus(w);
+    h.keys(w, &["up"]);
+    h.shot("pad-slider", w);
+    let ini = h.root.join("games-En/Cyberpunk 2077/anr/anr.ini");
+    let before = fs::read(&ini).unwrap();
+    h.keys(w, &["right", "down"]);
+    assert!(fs::read(ini).unwrap() != before, "slider did not write");
+    assert!(h.focus(w) == next);
+    h.cx.update_window(w, |_, window, cx| anr_companion::pad::send("escape", window, cx)).unwrap();
+    assert!(h.cx.update_window(w, |_, _, _| ()).is_err());
+}
+
+#[test]
+fn pad_popup() {
+    let mut h = Harness::new("popup");
+    let w = h.pad_menu(PadCase::Advanced);
+    h.keys(w, &["up"; 5]);
+    let trigger = h.focus(w);
+    h.shot("pad-trigger", w);
+    h.keys(w, &["enter"]);
+    let popup = h.focus(w);
+    assert!(popup != trigger, "popup did not open");
+    h.keys(w, &["left"]);
+    assert!(h.focus(w) == popup, "left escaped");
+    h.keys(w, &["right", "escape"]);
+    assert!(h.focus(w) == trigger);
+}
+
+#[test]
+fn pad_version() {
+    let mut h = Harness::new("version");
+    let w = h.pad_menu(PadCase::Install);
+    h.keys(w, &["tab", "shift-tab"]);
+    h.shot("pad-version", w);
+    h.keys(w, &["enter"]);
+    assert!(h.cx.update_window(w, |_, window, cx| window.has_active_dialog(cx)).unwrap());
+}
+
+#[test]
+fn pad_dialog() {
+    let mut h = Harness::new("dialog");
+    let w = h.pad_menu(PadCase::Install);
+    h.keys(w, &["tab"]);
+    let first = h.focus(w);
+    h.keys(w, &["tab"]);
+    let second = h.focus(w);
+    assert!(first != second);
+    h.keys(w, &["shift-tab", "down"]);
+    assert!(h.focus(w) == second);
+    h.keys(w, &["up"]);
+    assert!(h.focus(w) == first);
+    // Version, folder, cancel and install. The fifth stop must be back inside the dialog.
+    h.keys(w, &["down"; 4]);
+    assert!(h.focus(w) == first);
+}
+
+#[test]
+fn pad_unknown() {
+    let mut h = Harness::new("unknown");
+    let w = h.pad_menu(PadCase::UnknownMultiplier);
+    let ini = h.root.join("games-En/Hogwarts Legacy/OptiScaler.ini");
+    let before = fs::read(&ini).unwrap();
+    h.keys(w, &["up"; 3]);
+    h.shot("pad-unknown", w);
+    h.keys(w, &["left"]);
+    assert!(fs::read(&ini).unwrap() == before, "left changed unknown value");
+    h.keys(w, &["right"]);
+    assert_eq!(IniFile::load(&ini).unwrap().get(Some("DLSSG"), "OverrideInterpolationCount"), Some("auto"));
 }

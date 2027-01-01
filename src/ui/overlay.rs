@@ -115,10 +115,10 @@ impl Menu {
             ]
         });
         let [scale, opacity] = [sliders[0].0.clone(), sliders[1].0.clone()];
-        let slider_row = |label: &str, state: &gpui::Entity<SliderState>, value: u32| {
+        let slider_row = |label: &'static str, state: &gpui::Entity<SliderState>, value: u32| {
             let name = t!(label).into_owned();
             let number = div().w(px(40.)).text_size(px(13.)).font_features(theme::tabular()).child(format!("{value}%"));
-            let slider = div().w(px(140.)).child(Knob::new(state, name.clone()));
+            let slider = div().w(px(140.)).child(Knob::new(label, state, name.clone()));
             widgets::setting_row(name, None, div().flex().items_center().gap(px(10.)).child(slider).child(number))
         };
 

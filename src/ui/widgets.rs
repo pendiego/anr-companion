@@ -215,12 +215,19 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
         .focus_visible(|d| d.shadow(vec![super::material::shadow(0., 0., 2., theme::TEXT.into())]))
         .on_key_down(move |event, window, cx| {
             let key = event.keystroke.key.as_str();
-            if !matches!(key, "left" | "right") || event.keystroke.modifiers.modified() {
+            if event.keystroke.modifiers.modified() {
+                return;
+            }
+            // Enter must not submit the dialog while choosing a version.
+            if key == "enter" {
+                cx.stop_propagation();
+            }
+            if !matches!(key, "left" | "right") {
                 return;
             }
             let at = values.iter().position(|v| Some(*v) == selected);
-            let next = at.map_or(0, |i| if key == "left" { i.saturating_sub(1) } else { i + 1 });
-            if let Some(&value) = values.get(next) && Some(value) != selected {
+            let next = if key == "left" { at.and_then(|i| i.checked_sub(1)) } else { Some(at.map_or(0, |i| i + 1)) };
+            if let Some(&value) = next.and_then(|i| values.get(i)) {
                 pick(value, window, cx);
             }
             cx.stop_propagation();

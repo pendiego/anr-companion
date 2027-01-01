@@ -729,7 +729,7 @@ impl Menu {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .child(div().w(px(140.)).child(Knob::new(slider, name.clone())))
+                    .child(div().w(px(140.)).child(Knob::new(field.id, slider, name.clone())))
                     .child(
                         div()
                             .w(px(44.))
