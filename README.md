@@ -6,12 +6,12 @@
 
 <p align="center">
   Install, tune, and monitor <a href="https://apexcompute.com/neural-rendering">Apex Neural Rendering (ANR)</a> for each of your games.<br>
-  For Windows and Linux. In English and Brazilian Portuguese.
+  For Windows and <a href="#on-linux-experimental">Linux (experimental)</a>. In English and Brazilian Portuguese.
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-FFFFFF?labelColor=101820" alt="MIT license"></a>
-  <img src="https://img.shields.io/badge/platform-Windows_%7C_Linux-FFFFFF?labelColor=101820" alt="Windows and Linux">
+  <img src="https://img.shields.io/badge/platform-Windows_%7C_Linux_(experimental)-FFFFFF?labelColor=101820" alt="Windows and Linux (experimental)">
   <img src="https://img.shields.io/badge/built_with-Rust_%2B_GPUI-FFFFFF?labelColor=101820" alt="Built with Rust and GPUI">
 </p>
 
@@ -81,7 +81,7 @@ Choose the game's main folder, not just the one with the `.exe`. Unreal Engine g
 
 When you play with the app open, it also sees which `.dll` files the game loads, and corrects the folder if the game runs from another one. It leaves games with an anti-cheat alone.
 
-### On Linux
+### On Linux (experimental)
 
 > [!NOTE]
 > Linux support is new and **experimental**: so far it ran only on a virtual X11 screen, without a graphics card.
