@@ -367,7 +367,8 @@ impl Menu {
                 let key = if cfg!(target_os = "linux") { "driver.clash_linux" } else { "driver.clash" };
                 t!(key, what = clashes, app = card.software()).into_owned()
             });
-        let silent = metrics.as_ref().and_then(|m| m.warning.as_ref()).filter(|_| problem.is_none());
+        let fine = problem.is_none() && !matches!(compat, Compat::Never | Compat::Switch(_));
+        let silent = metrics.as_ref().and_then(|m| m.warning.as_ref()).filter(|_| fine);
         let silent = silent.map(|reason| t!("warning.inactive", reason = reason).into_owned());
 
         let mut subtitle = t!(kind_key(game.kind)).into_owned();
@@ -418,7 +419,6 @@ impl Menu {
         // In a folder the game does not use: there is something to repair, not to install.
         let astray = !installed && game.strays().next().is_some();
         if !installed && !astray {
-            let fine = problem.is_none() && !matches!(compat, Compat::Never | Compat::Switch(_));
             body = body.child(self.offer(game, compat, fine, dialog, cx)).child(
                 div().flex_none().flex().gap(px(12.)).children(
                     ["sr", "rr", "fg"].map(|id| feature(id, widgets::tr(&format!("field.{id}.help")), false, None)),
@@ -606,7 +606,7 @@ impl Menu {
             return None;
         }
         if running {
-            let itself = state.config.auto_update && !state.update_failed.contains(id);
+            let itself = state.repairs_itself(id);
             let text = if itself { "update.after" } else { "update.close" };
             return Some(widgets::notice(IconName::Download, t!(text, version = version).into_owned()));
         }

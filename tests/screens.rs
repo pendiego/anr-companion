@@ -193,7 +193,8 @@ impl Harness {
         let window = self
             .cx
             .open_window(size(px(width), px(height)), |window, cx| {
-                let view = cx.new(|cx| Menu::new(state.clone(), over_game, window, cx));
+                let windows = cfg!(windows) || name.ends_with("-fix-overlay");
+                let view = cx.new(|cx| Menu::for_platform(state.clone(), over_game, window, cx, windows));
                 menu = Some(view.clone());
                 let behind = Behind::Scene(scene_image(width as usize, height as usize));
                 let over = cx.new(|_| Over { view: view.into(), behind });
@@ -1067,4 +1068,84 @@ fn detection() {
             });
         }
     }
+}
+
+#[test]
+fn detection_fixes() {
+    use anr_companion::steam::Play;
+    let mut h = Harness::new("fixes");
+    for language in [Language::PtBr, Language::En] {
+        let lang = language.locale();
+        for case in ["old-card", "never", "protected", "single", "overlay"] {
+            let state = h.state(language);
+            let root = h.root.join(format!("{lang}-{case}"));
+            let installed = matches!(case, "protected" | "single");
+            let mut game = fake_game(&root, "Test", if installed { "opti" } else { "dlss" });
+            game.anti_cheat = case == "protected";
+            game.play = (case != "never").then_some(Play::Single);
+            game.native_fg = case == "overlay";
+            game.build = Some(if matches!(case, "never" | "protected") { Build::Old } else { Build::Modern });
+            let id = game.id.clone();
+            h.cx.update(|cx| state.update(cx, |s, _| {
+                s.set_games(vec![game]);
+                s.config.auto_update = true;
+                if installed || case == "overlay" {
+                    s.running.insert(id.clone());
+                    s.current = Some((id.clone(), 1));
+                    s.metrics.warning = Some("silent".into());
+                }
+                if matches!(case, "old-card" | "overlay") {
+                    s.card = Some(Card {
+                        vendor: gpu::NVIDIA,
+                        device: if case == "old-card" { 0x1B80 } else { 0x2700 },
+                        name: if case == "old-card" { "GTX 1080" } else { "GeForce RTX 4080" }.into(),
+                        driver: String::new(),
+                    });
+                }
+            }));
+            h.menu(&format!("{lang}-fix-{case}"), &state, (880., 600.), case == "overlay", |menu, window, cx| {
+                if case == "overlay" {
+                    assert_eq!(menu.fg_tip.map(|tip| tip.0), Some(gpu::FrameGeneration::Single));
+                    menu.show_everything(cx);
+                } else if case != "old-card" {
+                    menu.select(id.clone(), cx);
+                    if case == "never" {
+                        menu.open_install(id, window, cx);
+                    }
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn tip_returns_after_uninstall() {
+    let mut h = Harness::new("uninstall-tip");
+    let state = h.state(Language::En);
+    let id = "test:Hogwarts Legacy";
+    h.cx.update(|cx| state.update(cx, |s, _| {
+        s.games.iter_mut().find(|g| g.id == id).unwrap().native_fg = true;
+        s.card = Some(Card {
+            vendor: gpu::NVIDIA, device: 0x2700, name: "GeForce RTX 4080".into(), driver: String::new(),
+        });
+    }));
+    let mut view = None;
+    let window = h.cx.open_window(size(px(880.), px(600.)), |window, cx| {
+        let menu = cx.new(|cx| Menu::for_platform(state.clone(), false, window, cx, true));
+        menu.update(cx, |menu, cx| menu.select(id.into(), cx));
+        view = Some(menu.clone());
+        cx.new(|cx| Root::new(menu, window, cx))
+    }).unwrap();
+    let menu = view.unwrap();
+    h.cx.run_until_parked();
+    h.cx.update(|cx| {
+        assert!(menu.read(cx).fg_tip.is_none());
+        state.update(cx, |s, cx| {
+            s.games.iter_mut().find(|g| g.id == id).unwrap().kind = InstallKind::None;
+            cx.notify();
+        });
+    });
+    h.cx.run_until_parked();
+    h.cx.update(|cx| assert_eq!(menu.read(cx).fg_tip.map(|t| t.0), Some(gpu::FrameGeneration::Single)));
+    h.cx.update_window(window.into(), |_, window, _| window.remove_window()).unwrap();
 }

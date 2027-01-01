@@ -2543,3 +2543,30 @@ fn detection_library() {
     state.running.insert("Alpha".into());
     assert_eq!(filtered(&state, Filter::All, "").1[0].0, Standing::Running);
 }
+
+#[test]
+fn detection_placeholder_names() {
+    use anr_companion::ui::detection::reason;
+    let t = Temp::new("placeholders");
+    exe(&t, "game.exe", 10);
+    let mut g = Game::inspect(None, "Test".into(), t.0.clone(), None, true).unwrap();
+    g.anti_cheat = true;
+    for name in ["Unknown (Custom)", "Custom (Unknown)"] {
+        g.anti_cheats = vec![name.into()];
+        assert_eq!(reason(&g, false).0, "risk.cheat");
+        assert_eq!(reason(&g, true).0, "install.anticheat");
+        g.anti_cheats.insert(0, "Easy Anti-Cheat".into());
+        assert_eq!(reason(&g, true), ("install.named", "Easy Anti-Cheat".into()));
+    }
+}
+
+#[test]
+fn detection_manual_without_dlss() {
+    use anr_companion::ui::detection::action;
+    let t = Temp::new("manual-no-dlss");
+    exe(&t, "game.exe", 10);
+    let mut g = Game::inspect(None, "Test".into(), t.0.clone(), None, true).unwrap();
+    g.play = Some(Play::Single);
+    assert_eq!(action(&g, Compat::Works, false), "game.install");
+    assert_eq!(action(&g, Compat::Unknown, false), "games.verify");
+}

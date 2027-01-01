@@ -39,6 +39,8 @@
 - **Multiplier:** With OptiScaler, the number you choose replaces the one the game asks for, after a restart of the
   game. Without it, the number is only a limit: set the game to the same value.
 - **Compatibility and ban risk:** The game page shows whether ANR can work with the game’s graphics API and gives a separate recommendation about ban risk. **Likely** is an estimate based on the game files. The app checks local game files, available Steam data and a bundled anti-cheat list. These checks can miss things. For games with both single-player and online modes, use ANR offline only. If a game has anti-cheat protection or is online only, installation requires confirmation.
+- **Installation warnings:** On older graphics cards, review the requirements on the game page before installing.
+  If the game cannot run ANR, the installer warns you about a black screen.
 - **NVIDIA Frame Generation:** On Windows with an RTX 40 or 50 series GPU, the app suggests trying the game’s own NVIDIA Frame Generation first when available. You can still install ANR.
 - **Overlay:** A number, a pill or a card over the game, with FPS, 1% low, ANR cost and a live frame-time graph.
 - **Menu in the game:** One key opens a panel at the side, to change the features, the multiplier and the overlay, or to record and capture frames, without leaving the game.

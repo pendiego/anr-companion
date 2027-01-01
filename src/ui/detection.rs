@@ -24,7 +24,12 @@ pub fn recommendation(risk: Risk) -> (IconName, &'static str) {
 }
 
 pub fn reason(game: &Game, confirm: bool) -> (&'static str, String) {
-    let names = game.anti_cheats.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
+    let names = game.anti_cheats.iter()
+        .flat_map(|s| s.split(','))
+        .map(str::trim)
+        .filter(|s| !matches!(*s, "" | "Unknown (Custom)" | "Custom (Unknown)"))
+        .collect::<Vec<_>>()
+        .join(", ");
     let key = match game.risk() {
         Risk::Fine => "risk.single",
         Risk::Unknown => "risk.missing",
@@ -53,13 +58,13 @@ pub fn verdict(game: &Game, compat: Compat) -> (IconName, &'static str) {
     }
 }
 
-pub fn action(game: &Game, compat: Compat, tip: bool) -> &'static str {
+pub fn action(game: &Game, compat: Compat, details: bool) -> &'static str {
     match compat {
         _ if game.needs_confirmation() => "games.risks",
         Compat::Never | Compat::Switch(_) => "games.why",
-        _ if !game.has_dlss() => "games.why",
+        _ if !game.has_dlss() && !game.manual => "games.why",
         Compat::Unknown => "games.verify",
-        _ if tip || game.risk() != Risk::Fine => "games.details",
+        _ if details || game.risk() != Risk::Fine => "games.details",
         _ => "game.install",
     }
 }

@@ -76,6 +76,8 @@ pub struct Menu {
     pub page: Page,
     /// The game whose page is open; none is the library.
     pub selected: Option<String>,
+    windows: bool,
+    fg_query: Option<(String, PathBuf, gpui::Task<()>)>,
     pub fg_tip: Option<(crate::gpu::FrameGeneration, Option<bool>)>,
     tab: Tab,
     filter: Filter,
@@ -118,6 +120,12 @@ pub struct Menu {
 
 impl Menu {
     pub fn new(state: Entity<AppState>, over_game: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::for_platform(state, over_game, window, cx, cfg!(windows))
+    }
+
+    pub fn for_platform(
+        state: Entity<AppState>, over_game: bool, window: &mut Window, cx: &mut Context<Self>, windows: bool,
+    ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("games.search").into_owned()));
         let subscriptions = vec![
             cx.subscribe(&search, |menu, _, event: &InputEvent, cx| {
@@ -150,6 +158,8 @@ impl Menu {
             quick: playing.is_some(),
             page: Page::Games,
             selected,
+            windows,
+            fg_query: None,
             fg_tip: None,
             tab: Tab::default(),
             filter: Filter::default(),
@@ -278,28 +288,39 @@ impl Menu {
         cx.notify();
     }
 
-    pub fn select(&mut self, id: String, cx: &mut Context<Self>) {
+    // Keep the read across focus changes. Dropping the task discards a late answer.
+    fn refresh_tip(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
-        self.fg_tip = state.game(&id).and_then(|game| {
+        let eligible = self.selected.as_deref().and_then(|id| state.game(id)).and_then(|game| {
             let card = state.card.as_ref()?.frame_generation();
-            detection::tip(game, cfg!(windows), card).map(|kind| (kind, None))
+            detection::tip(game, self.windows, card).map(|kind| (game, kind))
         });
-        if let Some((kind, _)) = self.fg_tip && let Some(game) = state.game(&id) {
-            let dir = game.exe_dir.clone();
-            let selected = id.clone();
-            let read = cx.background_spawn(async move {
-                crate::platform::driver_frame_generation(crate::game::launch_exe(&dir).as_deref())
-            });
-            cx.spawn(async move |this, cx| {
-                let setting = read.await;
-                let _ = this.update(cx, |menu, cx| {
-                    if menu.selected.as_ref() == Some(&selected) {
-                        menu.fg_tip = Some((kind, setting));
-                        cx.notify();
-                    }
-                });
-            }).detach();
+        let Some((game, kind)) = eligible else {
+            self.fg_query = None;
+            self.fg_tip = None;
+            return;
+        };
+        if let Some((id, path, _)) = &self.fg_query && id == &game.id && path == &game.exe_dir {
+            return;
         }
+        let id = game.id.clone();
+        let dir = game.exe_dir.clone();
+        let folder = dir.clone();
+        self.fg_tip = Some((kind, None));
+        let read = cx.background_spawn(async move {
+            crate::platform::driver_frame_generation(crate::game::launch_exe(&folder).as_deref())
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let setting = read.await;
+            let _ = this.update(cx, |menu, cx| {
+                menu.fg_tip = Some((kind, setting));
+                cx.notify();
+            });
+        });
+        self.fg_query = Some((id, dir, task));
+    }
+
+    pub fn select(&mut self, id: String, cx: &mut Context<Self>) {
         self.selected = Some(id);
         self.tab = Tab::default();
         self.refocus = true;
@@ -321,6 +342,7 @@ impl Menu {
 
     /// Reads the selected game's `.ini` values again.
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.refresh_tip(cx);
         self.values.clear();
         self.seen = self.install(cx);
         if let Some(game) = self.selected.as_ref().and_then(|id| self.state.read(cx).game(id)) {

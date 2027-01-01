@@ -248,6 +248,9 @@ game.fg50:
 game.fg_driver:
   en: "A Frame Generation setting is already enabled in the driver."
   pt-BR: "Já há um ajuste de Frame Generation ligado no driver."
+compat.forced:
+  en: "Forcing ANR to run in this game only gives you a black screen."
+  pt-BR: "Forçar o ANR neste jogo só resulta em uma tela preta."
 compat.never:
   en: "ANR does not work in this game: it needs DirectX 12 or Vulkan."
   pt-BR: "O ANR não funciona neste jogo: ele precisa de DirectX 12 ou Vulkan."

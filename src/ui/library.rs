@@ -484,7 +484,8 @@ impl Menu {
                 let compat = state.compat(&game.id);
                 let card = state.card.as_ref().and_then(|card| card.frame_generation());
                 let tip = super::detection::tip(game, cfg!(windows), card);
-                let label = super::detection::action(game, compat, tip.is_some());
+                let old = state.card.as_ref().is_some_and(|card| card.least().is_some());
+                let label = super::detection::action(game, compat, old || tip.is_some());
                 let (mark, key) = super::detection::verdict(game, compat);
                 let (icon, act) = match label {
                     "game.install" => (IconName::Plus, Act::Install),

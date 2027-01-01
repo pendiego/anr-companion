@@ -168,8 +168,12 @@ impl Render for Form {
         if self.uninstall {
             form = form.child(widgets::caption(t!("uninstall.body").into_owned()));
         } else {
-            let (_, key) = super::detection::technical(state.compat(&self.game));
+            let compat = state.compat(&self.game);
+            let (_, key) = super::detection::technical(compat);
             form = form.child(widgets::hint(t!(key).into_owned()));
+            if compat == crate::compat::Compat::Never {
+                form = form.child(widgets::alert(t!("compat.forced").into_owned()));
+            }
             let advice = found.map(|g| super::detection::advice(g, required)).unwrap_or_default();
             let options = [(false, t!("install.v2").into_owned().into()), (true, t!("install.v1").into_owned().into())];
             let this = cx.entity().downgrade();
@@ -220,7 +224,7 @@ impl Render for Form {
                         .child(change.dim(working)),
                 );
             if !required {
-                form = form.child(widgets::hint(advice));
+                form = form.child(widgets::hint(format!("{} · {advice}", t!("risk.title"))));
             } else {
                 form = form.child(
                     Checkbox::new("anticheat")
