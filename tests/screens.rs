@@ -18,7 +18,10 @@ use anr_companion::{
     state::AppState,
     telemetry::Metrics,
     theme,
-    ui::{Menu, Page, hud},
+    ui::{
+        Filter, Menu, Page, Tab,
+        hud::{self, Tip},
+    },
     updater::{Latest, Updating},
 };
 use gpui::{
@@ -75,7 +78,7 @@ impl Render for Over {
 }
 
 fn frame(width: usize, height: usize) -> Arc<Backdrop> {
-    Arc::new(Backdrop::new(scene(width, height), width, height, false).unwrap())
+    Arc::new(Backdrop::new(scene(width, height), width, height).unwrap())
 }
 
 fn scene_image(width: usize, height: usize) -> Arc<RenderImage> {
@@ -231,17 +234,32 @@ impl Harness {
     fn hud(&mut self, name: &str, metrics: &Metrics, cfg: anr_companion::config::Hud, behind: u32) {
         struct Preview(Metrics, anr_companion::config::Hud);
         impl Render for Preview {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().p(px(hud::MARGIN)).child(hud::hud(&self.0, &self.1, Instant::now()))
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().p(px(hud::MARGIN)).child(hud::hud(&self.0, &self.1, Instant::now(), cx))
             }
         }
-        let size = hud::window_size(metrics, &cfg, Instant::now());
+        let size = self.cx.update(|cx| hud::window_size(metrics, &cfg, Instant::now(), cx));
         let metrics = metrics.clone();
         let window = self
             .cx
             .open_window(size, |_, cx| {
                 let view = cx.new(|_| Preview(metrics, cfg));
                 cx.new(|_| Over { view: view.into(), behind: Behind::Flat(behind) })
+            })
+            .unwrap();
+        self.cx.run_until_parked();
+        self.shot(name, window.into());
+        self.cx.update_window(window.into(), |_, window, _| window.remove_window()).unwrap();
+    }
+
+    fn tip(&mut self, name: &str, state: &Entity<AppState>, tip: Tip) {
+        let size = self.cx.update(|cx| tip.window_size(cx));
+        let state = state.clone();
+        let window = self
+            .cx
+            .open_window(size, |_, cx| {
+                let view = cx.new(|cx| hud::HudView::new(state, Some(tip), cx));
+                cx.new(|_| Over { view: view.into(), behind: Behind::Flat(0xffffff) })
             })
             .unwrap();
         self.cx.run_until_parked();
@@ -263,7 +281,19 @@ fn screens() {
                 (Page::Shortcuts, "shortcuts"),
                 (Page::Preferences, "preferences"),
             ] {
-                h.menu(&format!("{lang}-{w}-{name}"), &state, (w, ht), false, |menu, _, cx| menu.go(page, cx));
+                h.menu(&format!("{lang}-{w}-{name}"), &state, (w, ht), false, |menu, _, cx| {
+                    if menu.page != page {
+                        menu.go(page, cx)
+                    }
+                });
+            }
+            for (tab, name) in
+                [(Tab::Essential, "essential"), (Tab::Advanced, "advanced"), (Tab::OptiScaler, "optiscaler")]
+            {
+                h.menu(&format!("{lang}-{w}-game-{name}"), &state, (w, ht), false, |menu, _, cx| {
+                    menu.select("test:Hogwarts Legacy".into(), cx);
+                    menu.show_tab(tab, cx);
+                });
             }
         }
         use anr_companion::selfupdate::{SelfUpdate, VERSION};
@@ -283,25 +313,12 @@ fn screens() {
             menu.go(Page::Preferences, cx);
             Menu::explain_reports(window, cx);
         });
-        // Linux only: a game never started has no prefix to write to.
-        if cfg!(target_os = "linux") {
-            let id = "test:Cyberpunk 2077";
-            let known = h.cx.update(|cx| state.update(cx, |s, _| s.config.games.get_mut(id).unwrap().prefix.take()));
-            h.menu(&format!("{lang}-launch-options"), &state, (880., 600.), false, |menu, _, cx| {
-                menu.select(id.into(), cx)
-            });
-            h.cx.update(|cx| state.update(cx, |s, _| s.config.games.get_mut(id).unwrap().prefix = known));
-        }
         h.menu(&format!("{lang}-game-without-anr"), &state, (1120., 720.), false, |menu, _, cx| {
             menu.select("test:The Witcher 3: Wild Hunt Complete Edition".into(), cx)
         });
         h.menu(&format!("{lang}-install-dialog"), &state, (880., 600.), false, |menu, window, cx| {
             menu.select("test:The Witcher 3: Wild Hunt Complete Edition".into(), cx);
             menu.open_install("test:The Witcher 3: Wild Hunt Complete Edition".into(), window, cx);
-        });
-        h.menu(&format!("{lang}-optiscaler"), &state, (1120., 720.), false, |menu, _, cx| {
-            menu.select("test:Hogwarts Legacy".into(), cx);
-            menu.expand_all(cx);
         });
         for (build, name) in [(Build::Modern, "works"), (Build::Optional("-force-d3d12"), "option"), (Build::Old, "never")] {
             h.cx.update(|cx| state.update(cx, |state, _| state.games.iter_mut().for_each(|g| g.build = Some(build))));
@@ -327,21 +344,52 @@ fn screens() {
         h.cx.update(|cx| state.update(cx, |state, _| state.games.iter_mut().for_each(|g| g.anti_cheat = false)));
 
         state_running(&mut h, &state);
-        h.menu(&format!("{lang}-running-over-game"), &state, (1600., 900.), true, |_, _, _| {});
-        h.menu(&format!("{lang}-running-small"), &state, (880., 600.), false, |_, _, _| {});
+        let running = "test:Cyberpunk 2077";
+        h.menu(&format!("{lang}-running-over-game"), &state, (1280., 720.), true, |_, _, _| {});
+        h.menu(&format!("{lang}-running-all-settings"), &state, (1280., 720.), true, |menu, _, cx| {
+            menu.show_everything(cx)
+        });
+        h.menu(&format!("{lang}-running-library"), &state, (1200., 800.), false, |_, _, _| {});
+        h.menu(&format!("{lang}-running-small"), &state, (880., 600.), false, |menu, _, cx| {
+            menu.select(running.into(), cx)
+        });
+        // The same change, in the words of each launcher.
+        for (launcher, address) in [("steam", "steam://rungameid/1"), ("heroic", "heroic://launch/gog/1")] {
+            h.cx.update(|cx| {
+                state.update(cx, |state, _| {
+                    state.hidden = Some("game.overlay_wayland");
+                    state.games.iter_mut().for_each(|game| game.launch = vec![address.into()]);
+                })
+            });
+            h.menu(&format!("{lang}-no-overlay-{launcher}"), &state, (880., 600.), false, |menu, _, cx| {
+                menu.select(running.into(), cx)
+            });
+            // A game never started has no prefix to write to.
+            let id = "test:Hogwarts Legacy";
+            let known = h.cx.update(|cx| state.update(cx, |s, _| s.config.games.get_mut(id).unwrap().prefix.take()));
+            h.menu(&format!("{lang}-first-start-{launcher}"), &state, (880., 600.), false, |menu, _, cx| {
+                menu.select(id.into(), cx)
+            });
+            h.cx.update(|cx| state.update(cx, |s, _| s.config.games.get_mut(id).unwrap().prefix = known));
+        }
+        h.cx.update(|cx| state.update(cx, |state, _| state.hidden = None));
         h.cx.update(|cx| {
             state.update(cx, |state, cx| {
                 state.restart_needed.insert("test:Cyberpunk 2077".into());
                 cx.notify();
             })
         });
-        h.menu(&format!("{lang}-restart-banner"), &state, (1120., 720.), false, |_, _, _| {});
+        h.menu(&format!("{lang}-restart-banner"), &state, (1120., 720.), false, |menu, _, cx| {
+            menu.select(running.into(), cx)
+        });
 
         h.cx.update(|cx| state.update(cx, |state, _| {
             state.restart_needed.clear();
             state.latest = release("v0.3.0");
         }));
-        h.menu(&format!("{lang}-update-after-game"), &state, (1120., 720.), false, |_, _, _| {});
+        h.menu(&format!("{lang}-update-after-game"), &state, (1120., 720.), false, |menu, _, cx| {
+            menu.select(running.into(), cx)
+        });
         h.menu(&format!("{lang}-update-available"), &state, (880., 600.), false, |menu, _, cx| {
             menu.select("test:Hogwarts Legacy".into(), cx)
         });
@@ -366,6 +414,8 @@ fn screens() {
         recording.recording_since = Some(Instant::now());
         let mut warning = data.clone();
         warning.warning = Some("no program".into());
+        let mut advice = warning.clone();
+        advice.advice = Some("hud.reopen");
         let mut wrong_api = Metrics::default();
         wrong_api.wrong_api = true;
         let cases = [
@@ -373,9 +423,21 @@ fn screens() {
             ("nodata", Metrics::default()),
             ("recording", recording),
             ("warning", warning),
+            ("advice", advice),
             ("wrong-api", wrong_api),
         ];
-        for (style, style_name) in [(HudStyle::Pill, "pill"), (HudStyle::Card, "card")] {
+        for (name, tip) in [
+            ("keys", Tip::Keys { menu: "Ctrl+F11".into(), overlay: "F11".into() }),
+            ("recording", Tip::Recording("F6".into())),
+            ("saved", Tip::Saved),
+            ("tray", Tip::Closed { tray: true }),
+            ("no-tray", Tip::Closed { tray: false }),
+        ] {
+            h.tip(&format!("{lang}-tip-{name}"), &state, tip);
+        }
+        for (style, style_name) in
+            [(HudStyle::Minimal, "minimal"), (HudStyle::Pill, "pill"), (HudStyle::Card, "card")]
+        {
             for (case, metrics) in &cases {
                 for (color, on) in [(0xffffff, "white"), (0x000000, "black")] {
                     let cfg = anr_companion::config::Hud { style, ..Default::default() };
@@ -446,17 +508,20 @@ fn motion() {
     };
     film(&mut h, "open", 60, 16, &[2, 5, 9, 14, 59]);
     let click = |h: &mut Harness, x: f32, y: f32| click(h, window, point(px(x), px(y)));
-    // The third rail item: the drop flows down two places.
-    click(&mut h, 66., 430.);
-    film(&mut h, "tab", 60, 16, &[2, 5, 9, 14, 59]);
-    menu.read_with(&h.cx, |menu, _| assert_eq!(menu.page, Page::Shortcuts));
-    click(&mut h, 66., 320.);
-    film(&mut h, "back", 60, 16, &[]);
-    // Super Resolution: the knob turns into a lens on its way.
-    click(&mut h, 1175., 501.);
-    film(&mut h, "switch", 60, 16, &[1, 4, 7, 10, 59]);
+    // Super Resolution, in the panel at the side.
+    click(&mut h, 940., 314.);
+    film(&mut h, "switch", 20, 16, &[1, 19]);
     let ini = h.root.join("games-PtBr/Cyberpunk 2077/anr/anr.ini");
     assert!(fs::read_to_string(ini).unwrap().contains("\nsr = 0\n"));
+    // Everything else, in the middle. The third tab: the drop flows over two places.
+    click(&mut h, 1064., 696.);
+    film(&mut h, "everything", 60, 16, &[59]);
+    click(&mut h, 695., 67.);
+    film(&mut h, "tab", 60, 16, &[2, 5, 9, 14, 59]);
+    menu.read_with(&h.cx, |menu, _| assert_eq!(menu.page, Page::Shortcuts));
+    click(&mut h, 475., 67.);
+    film(&mut h, "back", 60, 16, &[]);
+    menu.read_with(&h.cx, |menu, _| assert_eq!(menu.page, Page::Games));
     // Closing deflates the glass, then the window goes.
     h.cx.update(|cx| state.update(cx, |state, cx| {
         state.dismiss_menu = true;
@@ -518,7 +583,7 @@ fn onboarding() {
             let keep = |frames: &'static [usize]| if still || width < 1000. { &[319][..] } else { frames };
             film(&mut h, "1-welcome", 320, keep(&[4, 18, 24, 30, 40, 60, 319]));
             // The bright button.
-            let at = if width < 1000. { point(px(776.), px(532.)) } else { point(px(936.), px(649.)) };
+            let at = if width < 1000. { point(px(786.), px(554.)) } else { point(px(1082.), px(738.)) };
             click(&mut h, window, at);
             film(&mut h, "2-frames", 320, keep(&[4, 14, 24, 90, 150, 156, 164, 220, 319]));
             press(&mut h, "right");
@@ -592,10 +657,12 @@ fn cards() {
         h.menu(&format!("{lang}-{vendor}-game-over"), &state, (1280., 720.), true, |menu, _, cx| {
             menu.select("test:Hogwarts Legacy".into(), cx)
         });
-        h.menu(&format!("{lang}-{vendor}-options"), &state, (1200., 2400.), false, |menu, _, cx| {
-            menu.select("test:Hogwarts Legacy".into(), cx);
-            menu.expand_all(cx);
-        });
+        for (tab, name) in [(Tab::Advanced, "advanced"), (Tab::OptiScaler, "optiscaler")] {
+            h.menu(&format!("{lang}-{vendor}-{name}"), &state, (1200., 1000.), false, |menu, _, cx| {
+                menu.select("test:Hogwarts Legacy".into(), cx);
+                menu.show_tab(tab, cx);
+            });
+        }
         h.menu(&format!("{lang}-{vendor}-preferences"), &state, (1200., 1000.), false, |menu, _, cx| {
             menu.go(Page::Preferences, cx)
         });
@@ -616,6 +683,90 @@ fn cards() {
         let cfg = anr_companion::config::Hud { style: HudStyle::Card, ..Default::default() };
         h.hud(&format!("{lang}-card-hud"), &metrics, cfg, 0);
     }
+    let _ = fs::remove_dir_all(&h.root);
+}
+
+/// Adding a game: how the search works, what comes of each kind of folder, and the game in the library.
+#[test]
+fn add_game() {
+    let mut h = Harness::new("add");
+    let picks = h.root.join("Epic Games");
+    let file = |path: &str| {
+        let path = picks.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"x").unwrap();
+    };
+    file("Wizards/Phoenix/Binaries/Win64/Wizards-Win64-Shipping.exe");
+    let plugins = "Wizards/Engine/Plugins/Runtime/Nvidia";
+    for dll in ["DLSS/Binaries/ThirdParty/Win64/nvngx_dlss.dll", "DLSS/Binaries/ThirdParty/Win64/nvngx_dlssd.dll",
+        "Streamline/Binaries/ThirdParty/Win64/nvngx_dlssg.dll", "Streamline/Binaries/ThirdParty/Win64/sl.interposer.dll"]
+    {
+        file(&format!("{plugins}/{dll}"));
+    }
+    file("Retro/retro.exe");
+    file("Tools/setup.exe");
+    for language in [Language::PtBr, Language::En] {
+        let lang = language.locale();
+        let state = h.state(language);
+        let known = h.root.join(format!("games-{language:?}/Cyberpunk 2077"));
+        let small = (880., 600.);
+        h.menu(&format!("{lang}-add-guide"), &state, small, false, |menu, window, cx| drop(menu.open_add(window, cx)));
+        for (name, root) in [
+            ("found", picks.join("Wizards")),
+            ("no-dlss", picks.join("Retro")),
+            ("no-exe", picks.join("Tools")),
+            ("known", known),
+        ] {
+            h.menu(&format!("{lang}-add-{name}"), &state, small, false, |menu, window, cx| {
+                menu.open_add(window, cx).update(cx, |form, cx| form.look(root, cx))
+            });
+        }
+        h.menu(&format!("{lang}-add-over-game"), &state, (1280., 720.), true, |menu, window, cx| {
+            menu.open_add(window, cx).update(cx, |form, cx| form.look(picks.join("Wizards"), cx))
+        });
+    }
+
+    let state = h.state(Language::En);
+    let mut menu = None;
+    let window = h
+        .cx
+        .open_window(size(px(880.), px(600.)), |window, cx| {
+            let view = cx.new(|cx| Menu::new(state.clone(), false, window, cx));
+            menu = Some(view.clone());
+            let over = cx.new(|_| Over { view: view.into(), behind: Behind::Flat(0x101014) });
+            cx.new(|cx| Root::new(over, window, cx))
+        })
+        .unwrap();
+    let (window, menu) = (AnyWindowHandle::from(window), menu.unwrap());
+    h.cx.run_until_parked();
+    let draw = |h: &mut Harness| {
+        for _ in 0..2 {
+            h.cx.run_until_parked();
+            h.cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        }
+    };
+    draw(&mut h);
+    // "Add game" explains first. Nothing is in the library until the last button says so.
+    click(&mut h, window, point(px(120.), px(545.)));
+    draw(&mut h);
+    let open = |h: &mut Harness| {
+        h.cx.update_window(window, |_, window, cx| gpui_component::WindowExt::has_active_dialog(window, cx)).unwrap()
+    };
+    assert!(open(&mut h), "the click missed the button");
+    h.cx.update_window(window, |_, window, cx| {
+        gpui_component::WindowExt::close_dialog(window, cx);
+        menu.update(cx, |menu, cx| menu.open_add(window, cx).update(cx, |form, cx| form.look(picks.join("Wizards"), cx)));
+    })
+    .unwrap();
+    draw(&mut h);
+    let names = |h: &mut Harness| h.cx.update(|cx| state.read(cx).games.iter().map(|g| g.name.clone()).collect::<Vec<_>>());
+    assert_eq!(names(&mut h).len(), 4);
+    click(&mut h, window, point(px(626.), px(478.)));
+    draw(&mut h);
+    assert!(!open(&mut h) && names(&mut h).last().is_some_and(|name| name == "Wizards"), "{:?}", names(&mut h));
+    let selected = menu.read_with(&h.cx, |menu, _| menu.selected.clone().unwrap());
+    assert!(selected.ends_with("Phoenix/Binaries/Win64"), "{selected}");
+    h.shot("en-add-done", window);
     let _ = fs::remove_dir_all(&h.root);
 }
 
@@ -645,28 +796,171 @@ fn long_list() {
         h.cx.run_until_parked();
         h.cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
     };
-    let selected = |h: &Harness| menu.read_with(&h.cx, |menu, _| menu.selected.clone().unwrap());
-    assert_eq!(selected(&h), "test:Game 000");
-    // A click on the second game gives the list the keyboard.
-    click(&mut h, window, point(px(150.), px(300.)));
-    h.cx.run_until_parked();
-    let clicked = selected(&h);
-    assert_ne!(clicked, "test:Game 000", "the click missed the list");
-    let first: usize = clicked[clicked.len() - 3..].parse().unwrap();
-    for _ in 0..60 {
+    let selected = |h: &Harness| menu.read_with(&h.cx, |menu, _| menu.selected.clone());
+    // The first arrow goes to the covers, the next ones move by a line of six.
+    for _ in 0..21 {
         press(&mut h, "down");
     }
-    assert_eq!(selected(&h), format!("test:Game {:03}", first + 60));
+    press(&mut h, "right");
     h.shot("list-walked", window);
-    // The row under the pointer is another one now, and it is the one a click picks.
-    click(&mut h, window, point(px(150.), px(300.)));
+    assert_eq!(selected(&h), None);
+    press(&mut h, "enter");
+    assert_eq!(selected(&h).as_deref(), Some("test:Game 121"));
+    // Escape goes back to the same place, where a click picks what is there now.
+    press(&mut h, "escape");
+    assert_eq!(selected(&h), None);
+    click(&mut h, window, point(px(100.), px(400.)));
     h.cx.run_until_parked();
-    let clicked: usize = selected(&h)[10..].parse().unwrap();
-    assert!((first + 30..first + 60).contains(&clicked), "picked game {clicked}");
-    for _ in 0..200 {
-        press(&mut h, "up");
+    let clicked: usize = selected(&h).expect("the click missed the covers")[10..].parse().unwrap();
+    assert!((100..=121).contains(&clicked), "picked game {clicked}");
+    let _ = fs::remove_dir_all(&h.root);
+}
+
+/// The library with a game of each kind, its filters, and with nothing in it.
+#[test]
+fn library() {
+    let mut h = Harness::new("library");
+    for language in [Language::PtBr, Language::En] {
+        let lang = language.locale();
+        let state = h.state(language);
+        h.cx.update(|cx| state.update(cx, |state, _| state.set_games(Vec::new())));
+        h.menu(&format!("{lang}-library-empty"), &state, (1200., 800.), false, |_, _, _| {});
+        let root = h.root.join(format!("more-{language:?}"));
+        let game = |name: &str, build: Option<Build>, anti_cheat: bool, install: &str| {
+            let mut game = fake_game(&root, name, install);
+            (game.build, game.anti_cheat, game.manual) = (build, anti_cheat, false);
+            game
+        };
+        let mut games = vec![
+            game("Alan Wake 2", None, false, "standalone"),
+            game("Baldur's Gate 3", None, false, "opti"),
+            game("Cyberpunk 2077", None, false, "standalone"),
+            game("Disco Elysium", Some(Build::Old), false, "dlss"),
+            game("Elden Ring", Some(Build::Modern), true, "dlss"),
+            game("Forza Horizon 5", Some(Build::Modern), false, "dlss"),
+            game("Hogwarts Legacy", None, false, "opti"),
+            game("Silent Hill 2", Some(Build::Modern), false, "dlss"),
+            game("Starfield", None, false, "opti"),
+            game("The Witcher 3: Wild Hunt Complete Edition", None, false, "dlss"),
+        ];
+        games[7].dlss.clear();
+        h.cx.update(|cx| {
+            state.update(cx, |state, _| {
+                for name in ["Baldur's Gate 3", "Starfield"] {
+                    let version = Some(if name == "Starfield" { "v0.1.9" } else { "v0.2.0" }.into());
+                    state.config.games.insert(format!("test:{name}"), GameConfig { version, ..Default::default() });
+                }
+                state.set_games(games);
+            })
+        });
+        state_running(&mut h, &state);
+        for (w, ht) in [(1200., 800.), (880., 600.)] {
+            h.menu(&format!("{lang}-library-{w}"), &state, (w, ht), false, |_, _, _| {});
+        }
+        h.menu(&format!("{lang}-library-incompatible"), &state, (1200., 800.), false, |menu, _, cx| {
+            menu.show(Filter::Incompatible, cx)
+        });
+        h.menu(&format!("{lang}-library-no-match"), &state, (1200., 800.), false, |menu, window, cx| {
+            menu.look_for("zelda", window, cx)
+        });
+        for (name, shot) in [("Disco Elysium", "never"), ("Elden Ring", "anti-cheat"), ("Forza Horizon 5", "ready")] {
+            h.menu(&format!("{lang}-game-{shot}"), &state, (1200., 800.), false, |menu, _, cx| {
+                menu.select(format!("test:{name}"), cx)
+            });
+        }
     }
-    assert_eq!(selected(&h), "test:Game 000");
-    h.shot("list-top", window);
+    let _ = fs::remove_dir_all(&h.root);
+}
+
+/// A key that is taken stays with who has it, and the page says so.
+#[test]
+fn shortcuts() {
+    let mut h = Harness::new("shortcuts");
+    let state = h.state(Language::PtBr);
+    let mut menu = None;
+    let window = h
+        .cx
+        .open_window(size(px(1200.), px(800.)), |window, cx| {
+            let view = cx.new(|cx| Menu::new(state.clone(), false, window, cx));
+            menu = Some(view.clone());
+            let over = cx.new(|_| Over { view: view.into(), behind: Behind::Flat(0x101014) });
+            cx.new(|cx| Root::new(over, window, cx))
+        })
+        .unwrap();
+    let (window, menu) = (AnyWindowHandle::from(window), menu.unwrap());
+    h.cx.update(|cx| menu.update(cx, |menu, cx| menu.go(Page::Shortcuts, cx)));
+    let record = |h: &mut Harness, key: &'static str, shot: &str| {
+        h.cx.run_until_parked();
+        h.cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        click(h, window, point(px(990.), px(290.)));
+        h.shot(&format!("pt-BR-shortcuts-{shot}-waiting"), window);
+        let stroke = gpui::Keystroke::parse(key).unwrap();
+        h.cx.update_window(window, |_, window, cx| window.dispatch_keystroke(stroke, cx)).unwrap();
+        h.shot(&format!("pt-BR-shortcuts-{shot}"), window);
+        h.cx.update(|cx| state.read(cx).config.shortcuts.record.clone())
+    };
+    assert_eq!(record(&mut h, "f11", "conflict"), "F6");
+    assert_eq!(record(&mut h, "f8", "changed"), "F8");
+    let _ = fs::remove_dir_all(&h.root);
+}
+
+/// Bright, dark and wide pictures: names, marks and buttons have to be readable over each. A file that is not a
+/// picture leaves the letters.
+#[test]
+fn covers() {
+    let mut h = Harness::new("covers");
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let wide = assets.join("horizon.jpg");
+    let paint = |name: &str, [top, bottom]: [[f32; 3]; 2]| {
+        let path = h.root.join(name);
+        image::RgbImage::from_fn(600, 900, |x, y| {
+            // Stripes: what is thin must not get lost among them.
+            let (t, stripe) = (y as f32 / 900., if (x + y) / 40 % 2 == 0 { 1. } else { 0.86 });
+            image::Rgb([0, 1, 2].map(|i| ((top[i] + (bottom[i] - top[i]) * t) * stripe) as u8))
+        })
+        .save(&path)
+        .unwrap();
+        path
+    };
+    let white = paint("white.png", [[255., 255., 255.], [235., 240., 245.]]);
+    let dark = paint("dark.png", [[20., 20., 30.], [5., 5., 8.]]);
+    let vivid = paint("vivid.png", [[250., 190., 40.], [200., 30., 70.]]);
+    let broken = h.root.join("broken.jpg");
+    fs::write(&broken, b"not a picture").unwrap();
+    for language in [Language::PtBr, Language::En] {
+        let lang = language.locale();
+        let state = h.state(language);
+        state_running(&mut h, &state);
+        h.cx.update(|cx| {
+            state.update(cx, |state, _| {
+                let pictures = [&vivid, &white, &wide, &dark];
+                for (game, picture) in state.games.iter_mut().zip(pictures) {
+                    game.cover = Some(picture.clone());
+                }
+            })
+        });
+        h.menu(&format!("{lang}-covers-1200"), &state, (1200., 800.), false, |_, _, _| {});
+        h.menu(&format!("{lang}-covers-880"), &state, (880., 600.), false, |_, _, _| {});
+        h.menu(&format!("{lang}-covers-page"), &state, (1200., 800.), false, |menu, _, cx| {
+            menu.select("test:Cyberpunk 2077".into(), cx)
+        });
+        let hogwarts = "test:Hogwarts Legacy";
+        h.menu(&format!("{lang}-covers-chosen"), &state, (880., 600.), false, |menu, _, cx| {
+            menu.select(hogwarts.into(), cx);
+            menu.take_cover(hogwarts.into(), white.clone(), cx);
+        });
+        assert!(h.cx.update(|cx| state.read(cx).own_cover(hogwarts).is_some_and(|path| path.is_file())));
+        h.menu(&format!("{lang}-covers-refused"), &state, (880., 600.), false, |menu, _, cx| {
+            menu.select("test:Alan Wake 2".into(), cx);
+            menu.take_cover("test:Alan Wake 2".into(), broken.clone(), cx);
+        });
+        assert!(h.cx.update(|cx| state.read(cx).own_cover("test:Alan Wake 2").is_none()));
+        h.cx.update(|cx| state.update(cx, |state, _| state.games.iter_mut().for_each(|game| game.anti_cheat = true)));
+        h.menu(&format!("{lang}-covers-risky"), &state, (880., 600.), false, |_, _, _| {});
+        h.cx.update(|cx| {
+            state.update(cx, |state, _| state.games.iter_mut().for_each(|game| game.cover = Some(broken.clone())))
+        });
+        h.menu(&format!("{lang}-covers-broken"), &state, (880., 600.), false, |_, _, _| {});
+    }
     let _ = fs::remove_dir_all(&h.root);
 }

@@ -48,6 +48,8 @@ pub struct Metrics {
     pub output: Option<(u32, u32)>,
     pub recording_since: Option<Instant>,
     pub warning: Option<String>,
+    /// What to do about it in a few words, as a locale key. Without one, the menu has the whole reason.
+    pub advice: Option<&'static str>,
     /// The game has been running for a while and ANR never wrote a log.
     pub silent: bool,
     /// The game uses a graphics API that ANR does not support.
@@ -225,11 +227,9 @@ impl Metrics {
         m
     }
 
-    /// The FPS to show first, with the locale key of its name: what the player sees, or the game's own without
-    /// frame generation.
-    pub fn fps(&self) -> Option<(f32, &'static str)> {
-        let real = self.fps_real.map(|fps| (fps, "metric.fps_real"));
-        self.fps_shown.map(|fps| (fps, "metric.fps_fg")).or(real)
+    /// The FPS to show first: what the player sees, or the game's own without frame generation.
+    pub fn fps(&self) -> Option<f32> {
+        self.fps_shown.or(self.fps_real)
     }
 
     /// Total ANR GPU time per real frame.

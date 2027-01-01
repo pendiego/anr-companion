@@ -13,46 +13,157 @@ nav.shortcuts:
   pt-BR: "Atalhos"
 nav.preferences:
   en: "Settings"
-  pt-BR: "Preferências"
+  pt-BR: "Ajustes"
 games.library:
   en: "Library"
   pt-BR: "Biblioteca"
 games.no_match:
-  en: "No games match your search."
+  en: "No game matches the search."
   pt-BR: "Nenhum jogo corresponde à busca."
+games.nothing_for:
+  en: "Nothing for “%{query}”"
+  pt-BR: "Nada para “%{query}”"
+games.clear:
+  en: "Clear search"
+  pt-BR: "Limpar busca"
 games.search:
   en: "Search games"
   pt-BR: "Buscar jogo"
-games.running:
-  en: "Running now"
-  pt-BR: "Rodando agora"
+games.all:
+  en: "All"
+  pt-BR: "Todos"
 games.with_anr:
   en: "With ANR"
   pt-BR: "Com ANR"
-games.compatible:
-  en: "Compatible"
-  pt-BR: "Compatíveis"
+games.without:
+  en: "Without ANR"
+  pt-BR: "Sem ANR"
 games.unverified:
-  en: "Not checked yet"
-  pt-BR: "Ainda não verificados"
-games.other:
-  en: "Others"
-  pt-BR: "Outros"
+  en: "Not verified"
+  pt-BR: "Não verificados"
+games.incompatible:
+  en: "Incompatible"
+  pt-BR: "Incompatíveis"
 games.add:
   en: "Add game"
   pt-BR: "Adicionar jogo"
-games.empty:
-  en: "No games found. Use “Add game” to pick its folder."
-  pt-BR: "Nenhum jogo encontrado. Use “Adicionar jogo” para escolher a pasta."
-games.no_exe:
-  en: "There is no .exe in that folder."
-  pt-BR: "Não há nenhum .exe nessa pasta."
-games.pick:
-  en: "Pick a game from the list."
-  pt-BR: "Escolha um jogo na lista."
+games.none:
+  en: "No games found"
+  pt-BR: "Nenhum jogo encontrado"
+games.none_help:
+  en: "Choose the folder of a game to start."
+  pt-BR: "Escolha a pasta de um jogo para começar."
+games.settings:
+  en: "Settings"
+  pt-BR: "Ajustes"
+games.verify:
+  en: "Verify"
+  pt-BR: "Verificar"
+games.risks:
+  en: "See the risks"
+  pt-BR: "Ver riscos"
+games.why:
+  en: "See why"
+  pt-BR: "Ver motivo"
+games.broken:
+  en: "Needs a fix"
+  pt-BR: "Precisa de correção"
+games.outdated:
+  en: "ANR update"
+  pt-BR: "Atualização do ANR"
+games.updating:
+  en: "Updating…"
+  pt-BR: "Atualizando…"
+games.not_verified:
+  en: "Not verified"
+  pt-BR: "Não verificado"
+games.anti_cheat:
+  en: "Has an anti-cheat"
+  pt-BR: "Tem anti-cheat"
+games.no_dlss:
+  en: "No DLSS"
+  pt-BR: "Sem DLSS"
+games.does_not_work:
+  en: "Incompatible"
+  pt-BR: "Incompatível"
+add.title:
+  en: "Add a game"
+  pt-BR: "Adicionar um jogo"
+add.body:
+  en: "Choose the folder where the game is installed. The app searches it and shows you what it found before adding anything."
+  pt-BR: "Escolha a pasta onde o jogo está instalado. O app procura nela e mostra o que achou antes de adicionar."
+add.folder:
+  en: "First, the whole folder"
+  pt-BR: "Primeiro, a pasta inteira"
+add.folder_help:
+  en: "With the folders inside it, up to %{levels} levels down. Choose the game's main folder, not just the one with the .exe: DLSS is often in another. The folder with all your games does not work."
+  pt-BR: "Com as pastas de dentro, até %{levels} níveis abaixo. Escolha a pasta principal do jogo, não só a do .exe: o DLSS muitas vezes fica em outra. A pasta com todos os seus jogos não serve."
+add.exe:
+  en: "Then, the game's .exe"
+  pt-BR: "Depois, o .exe do jogo"
+add.exe_help:
+  en: "Launchers and installers do not count. ANR goes into the folder of this file."
+  pt-BR: "Launchers e instaladores não contam. O ANR vai para a pasta desse arquivo."
+add.dlss:
+  en: "Last, the DLSS files"
+  pt-BR: "Por fim, os arquivos do DLSS"
+add.dlss_help:
+  en: "The .dll files that start with nvngx_dlss, and sl.interposer.dll. ANR takes the place of DLSS: without them, it may not work."
+  pt-BR: "As .dll que começam com nvngx_dlss, e a sl.interposer.dll. O ANR entra no lugar do DLSS: sem elas, pode não funcionar."
+add.later:
+  en: "When you play with the app open, it also sees which .dll files the game loads, and corrects the folder if the game runs from another one. It leaves games with an anti-cheat alone."
+  pt-BR: "Quando você joga com o app aberto, ele também vê quais .dll o jogo carrega, e corrige a pasta se o jogo rodar de outra. Em jogos com anti-cheat, ele não mexe."
+add.choose:
+  en: "Choose folder…"
+  pt-BR: "Escolher pasta…"
+add.again:
+  en: "Choose another folder…"
+  pt-BR: "Escolher outra pasta…"
+add.looking:
+  en: "Searching…"
+  pt-BR: "Procurando…"
+add.found:
+  en: "This is what the app found. If it is not your game, choose another folder."
+  pt-BR: "Foi isto que o app achou. Se não for o seu jogo, escolha outra pasta."
+add.nothing:
+  en: "The app did not find a game here."
+  pt-BR: "O app não achou um jogo aqui."
+add.exe_found:
+  en: "The game's .exe. ANR goes into its folder, and you can change that when you install it."
+  pt-BR: "O .exe do jogo. O ANR vai para a pasta dele, e dá para trocar na hora de instalar."
+add.dlss_found:
+  en: "DLSS files"
+  pt-BR: "Arquivos do DLSS"
+add.more:
+  en: "And %{count} more"
+  pt-BR: "E mais %{count}"
+add.no_dlss:
+  en: "No DLSS files"
+  pt-BR: "Nenhum arquivo do DLSS"
+add.no_dlss_help:
+  en: "If you chose just the folder of the .exe, choose the game's main folder. If this is the main one, the game may not have DLSS, and ANR may not work in it. You can add it anyway."
+  pt-BR: "Se você escolheu só a pasta do .exe, escolha a pasta principal do jogo. Se esta já é a principal, o jogo pode não ter DLSS, e o ANR pode não funcionar nele. Dá para adicionar mesmo assim."
+add.no_exe:
+  en: "No game .exe"
+  pt-BR: "Nenhum .exe de jogo"
+add.no_exe_help:
+  en: "There is none up to %{levels} levels down, or only launchers and installers. Choose the folder where the game is installed."
+  pt-BR: "Não há nenhum até %{levels} níveis abaixo, ou só launchers e instaladores. Escolha a pasta onde o jogo está instalado."
+add.known:
+  en: "This game is already in your library."
+  pt-BR: "Este jogo já está na sua biblioteca."
+add.go:
+  en: "Add"
+  pt-BR: "Adicionar"
+add.show:
+  en: "Show the game"
+  pt-BR: "Ver o jogo"
 game.no_anr:
-  en: "ANR is not in this game yet. It sharpens the image and generates extra frames."
-  pt-BR: "O ANR ainda não está neste jogo. Ele melhora a imagem e gera quadros extras."
+  en: "ANR is not in this game yet"
+  pt-BR: "O ANR ainda não está neste jogo"
+game.no_anr_help:
+  en: "It sharpens the image and generates extra frames."
+  pt-BR: "Ele melhora a imagem e gera quadros extras."
 game.no_dlss:
   en: "This game does not seem to have DLSS; ANR may not work in it."
   pt-BR: "Este jogo parece não ter DLSS; o ANR pode não funcionar nele."
@@ -69,8 +180,11 @@ compat.unknown:
   en: "It is not known yet whether ANR works in this game. Before installing, play it for a minute with ANR Companion open: the answer shows up here."
   pt-BR: "Ainda não dá para saber se o ANR funciona neste jogo. Antes de instalar, jogue por um minuto com o ANR Companion aberto: a resposta aparece aqui."
 compat.never:
-  en: "ANR does not work in this game: it needs DirectX 12 or Vulkan, and the game was made without them. Forcing it only shows a black screen."
-  pt-BR: "O ANR não funciona neste jogo: ele precisa de DirectX 12 ou Vulkan, e o jogo foi feito sem eles. Forçar só resulta em tela preta."
+  en: "ANR does not work in this game: it needs DirectX 12 or Vulkan."
+  pt-BR: "O ANR não funciona neste jogo: ele precisa de DirectX 12 ou Vulkan."
+compat.forced:
+  en: "The game was made without them. Forcing it only shows a black screen."
+  pt-BR: "O jogo foi feito sem eles. Forçar só resulta em tela preta."
 compat.uninstall:
   en: "It is best to uninstall it here."
   pt-BR: "O melhor é desinstalar o ANR daqui."
@@ -83,6 +197,15 @@ compat.switch:
 game.uninstall:
   en: "Uninstall ANR"
   pt-BR: "Desinstalar ANR"
+cover.change:
+  en: "Change cover"
+  pt-BR: "Trocar capa"
+cover.reset:
+  en: "Use the original cover"
+  pt-BR: "Voltar à capa original"
+cover.unreadable:
+  en: "The app cannot open this picture. Use a JPG, PNG or WebP."
+  pt-BR: "O app não consegue abrir esta imagem. Use JPG, PNG ou WebP."
 game.open_folder:
   en: "Open folder"
   pt-BR: "Abrir pasta"
@@ -98,27 +221,33 @@ game.overlay_here:
 game.restart:
   en: "Changes saved. Restart the game to apply them."
   pt-BR: "Mudanças salvas. Reinicie o jogo para aplicar."
+game.overlay_wayland:
+  en: "The overlay cannot appear in this game: it runs on Wayland. To see it, make the change below and start the game again."
+  pt-BR: "O overlay não aparece neste jogo: ele roda no Wayland. Para ver o overlay, faça a mudança abaixo e abra o jogo de novo."
+game.overlay_gamescope:
+  en: "The overlay cannot appear in this game: it runs inside gamescope. The numbers show up here while you play."
+  pt-BR: "O overlay não aparece neste jogo: ele roda dentro do gamescope. Os números aparecem aqui enquanto você joga."
 game.open_opti:
-  en: "Open OptiScaler.ini"
-  pt-BR: "Abrir OptiScaler.ini"
+  en: "For editing by hand."
+  pt-BR: "Para editar à mão."
 game.play:
   en: "Play"
   pt-BR: "Jogar"
+game.opening:
+  en: "Opening the game…"
+  pt-BR: "Abrindo o jogo…"
 game.launch_failed:
   en: "Could not start the game. Check the executable folder."
   pt-BR: "Não foi possível iniciar o jogo. Confira a pasta do executável."
+game.no_launcher:
+  en: "No program opened this game. Check that its launcher is installed, or start the game from there."
+  pt-BR: "Nenhum programa abriu este jogo. Confira se o launcher dele está instalado, ou abra o jogo por lá."
 game.no_runner:
   en: "Install umu-launcher or Wine to start this game from here, or open it in its own launcher."
   pt-BR: "Instale o umu-launcher ou o Wine para abrir este jogo por aqui, ou use o launcher dele."
 game.running:
   en: "Running"
   pt-BR: "Rodando"
-game.ready:
-  en: "Ready"
-  pt-BR: "Pronto"
-game.not_installed:
-  en: "No ANR"
-  pt-BR: "Sem ANR"
 kind.none:
   en: "No ANR"
   pt-BR: "Sem ANR"
@@ -137,6 +266,15 @@ kind.beta:
 kind.beta_addon:
   en: "ANR 1.0 in your OptiScaler"
   pt-BR: "ANR 1.0 no seu OptiScaler"
+tab.essential:
+  en: "Essential"
+  pt-BR: "Essencial"
+tab.advanced:
+  en: "Advanced"
+  pt-BR: "Avançado"
+tab.optiscaler:
+  en: "OptiScaler"
+  pt-BR: "OptiScaler"
 group.features:
   en: "Features"
   pt-BR: "Recursos"
@@ -146,36 +284,45 @@ group.framegen:
 group.quality:
   en: "Quality"
   pt-BR: "Qualidade"
-group.recording:
-  en: "Recording"
-  pt-BR: "Gravação"
 group.advanced:
   en: "Advanced"
   pt-BR: "Avançado"
-group.optiscaler:
-  en: "OptiScaler"
-  pt-BR: "OptiScaler"
+group.upscaling:
+  en: "Upscaling and Frame Generation"
+  pt-BR: "Upscaling e Frame Generation"
+group.tuning:
+  en: "Compatibility and image"
+  pt-BR: "Compatibilidade e imagem"
 field.sr.label:
   en: "Super Resolution"
   pt-BR: "Super Resolution"
+field.sr.short:
+  en: "Super Res."
+  pt-BR: "Super Res."
 field.sr.help:
-  en: "Renders smaller and upscales with ANR's model."
-  pt-BR: "Renderiza menor e amplia com o modelo do ANR."
+  en: "Renders smaller and upscales."
+  pt-BR: "Renderiza menor e amplia."
 field.sr.help_rtx_20:
   en: "On this card DLSS is much faster. Turn this off to let DLSS upscale, and keep ANR for frame generation."
   pt-BR: "Nesta placa o DLSS é bem mais rápido. Desligue para o DLSS ampliar, e deixe o ANR só para gerar quadros."
 field.rr.label:
   en: "Ray Reconstruction"
   pt-BR: "Ray Reconstruction"
+field.rr.short:
+  en: "Ray Recon."
+  pt-BR: "Ray Recon."
 field.rr.help:
   en: "Cleans up ray tracing noise."
   pt-BR: "Limpa o ruído do ray tracing."
 field.fg.label:
   en: "Frame Generation"
   pt-BR: "Frame Generation"
+field.fg.short:
+  en: "Frame Gen."
+  pt-BR: "Frame Gen."
 field.fg.help:
-  en: "Creates frames between the game's for smoother motion."
-  pt-BR: "Cria quadros entre os do jogo para dar mais fluidez."
+  en: "Creates frames between the game's."
+  pt-BR: "Cria quadros entre os do jogo."
 field.max_generated.label:
   en: "Multiplier limit"
   pt-BR: "Limite do multiplicador"
@@ -187,13 +334,13 @@ field.hud_input.label:
   pt-BR: "HUD do jogo"
 field.hud_input.help:
   en: "Use Compatibility if in-game markers disappear."
-  pt-BR: "Use Compatibilidade se marcadores do jogo sumirem."
+  pt-BR: "Use Compatibilidade se marcadores sumirem."
 field.scene_cut.label:
   en: "Skip scene cuts"
   pt-BR: "Não gerar em corte de cena"
 field.scene_cut.help:
   en: "Avoids smears when the camera jumps."
-  pt-BR: "Evita borrões quando a câmera muda de repente."
+  pt-BR: "Evita borrões quando a câmera muda."
 field.fallback.label:
   en: "If ANR cannot run"
   pt-BR: "Se o ANR não puder rodar"
@@ -201,11 +348,11 @@ field.fallback.help:
   en: "What the game uses instead."
   pt-BR: "O que o jogo usa no lugar."
 field.resample.label:
-  en: "Adapt unsupported resolutions"
-  pt-BR: "Adaptar resolução sem modelo próprio"
+  en: "Adapt resolution"
+  pt-BR: "Adaptar resolução"
 field.resample.help:
-  en: "Runs ANR at sizes without a model, at lower quality."
-  pt-BR: "Roda o ANR em resoluções sem modelo, com menos qualidade."
+  en: "Without its own model, at lower quality."
+  pt-BR: "Sem modelo próprio, com menos qualidade."
 field.capture_frames.label:
   en: "Frames per capture"
   pt-BR: "Quadros por captura"
@@ -335,15 +482,9 @@ choice.folder:
 choice.clear:
   en: "Clear"
   pt-BR: "Limpar"
-metric.fps_fg:
-  en: "FPS with FG"
-  pt-BR: "FPS com FG"
-metric.fps_both:
-  en: "FPS (real: %{real})"
-  pt-BR: "FPS (real: %{real})"
-metric.fps_real:
-  en: "Real FPS"
-  pt-BR: "FPS real"
+metric.fps:
+  en: "FPS"
+  pt-BR: "FPS"
 metric.low:
   en: "1% low"
   pt-BR: "1% low"
@@ -359,27 +500,66 @@ metric.multiplier:
 metric.resolution:
   en: "Resolution"
   pt-BR: "Resolução"
-metric.from:
-  en: "From %{height}p"
-  pt-BR: "De %{height}p"
-metric.frame_time:
-  en: "Frame time (ms)"
-  pt-BR: "Tempo de quadro (ms)"
+metric.gpu:
+  en: "GPU"
+  pt-BR: "GPU"
 metric.sample:
   en: "Sample data"
   pt-BR: "Dados de exemplo"
 hud.waiting:
-  en: "Waiting for ANR data"
-  pt-BR: "Aguardando dados do ANR"
+  en: "Waiting for ANR"
+  pt-BR: "Aguardando ANR"
+hud.waiting_help:
+  en: "just a moment"
+  pt-BR: "em instantes"
 hud.inactive:
   en: "ANR inactive"
   pt-BR: "ANR inativo"
+hud.inactive_help:
+  en: "turn on DLSS in the game"
+  pt-BR: "ligue o DLSS no jogo"
+hud.reopen:
+  en: "close the game and open it again"
+  pt-BR: "feche o jogo e abra de novo"
+hud.close:
+  en: "close the game to fix it"
+  pt-BR: "feche o jogo para corrigir"
+hud.never:
+  en: "it does not work in this game"
+  pt-BR: "não funciona neste jogo"
+hud.see_menu:
+  en: "see why in the menu"
+  pt-BR: "veja o motivo no menu"
 hud.wrong_api:
-  en: "ANR needs DirectX 12"
-  pt-BR: "ANR requer DirectX 12"
-hud.rec:
-  en: "REC"
-  pt-BR: "REC"
+  en: "Needs DirectX 12"
+  pt-BR: "Requer DirectX 12"
+hud.wrong_api_help:
+  en: "change the graphics API"
+  pt-BR: "troque a API gráfica"
+hud.recording:
+  en: "Recording"
+  pt-BR: "Gravando"
+hud.stop:
+  en: "%{key} to stop"
+  pt-BR: "%{key} para parar"
+hud.saved:
+  en: "Saved"
+  pt-BR: "Salvo"
+hud.saved_help:
+  en: "restart the game"
+  pt-BR: "reinicie o jogo"
+hud.real:
+  en: "%{fps} real"
+  pt-BR: "%{fps} reais"
+hud.generated:
+  en: "× %{k}X generated"
+  pt-BR: "× %{k}X gerados"
+hud.menu:
+  en: "menu"
+  pt-BR: "menu"
+hud.hide:
+  en: "hide"
+  pt-BR: "ocultar"
 warning.inactive:
   en: "ANR is not running: %{reason}"
   pt-BR: "O ANR não está rodando: %{reason}"
@@ -396,23 +576,38 @@ warning.dlss_off:
   en: "it is loaded, but DLSS is off. Turn on DLSS in the game's graphics settings"
   pt-BR: "ele foi carregado, mas o DLSS está desligado. Ligue o DLSS nas opções gráficas do jogo"
 warning.dlss_hidden:
-  en: "it is loaded, but DLSS is off. Turn on DLSS in the game's graphics settings. If it is not there, turn on “Use the game's FSR” in the OptiScaler settings below"
-  pt-BR: "ele foi carregado, mas o DLSS está desligado. Ligue o DLSS nas opções gráficas do jogo. Se não houver, ligue “Usar o FSR do jogo” nas opções do OptiScaler abaixo"
+  en: "it is loaded, but DLSS is off. Turn on DLSS in the game's graphics settings. If it is not there, turn on “Use the game's FSR” in the OptiScaler tab"
+  pt-BR: "ele foi carregado, mas o DLSS está desligado. Ligue o DLSS nas opções gráficas do jogo. Se não houver, ligue “Usar o FSR do jogo” na aba OptiScaler"
 warning.dlss_hidden_linux:
-  en: "it is loaded, but DLSS is off. Turn on DLSS in the game's graphics settings. If it is not there, add PROTON_FORCE_NVAPI=1 %command% to the launch options, or turn on “Use the game's FSR” below"
-  pt-BR: "ele foi carregado, mas o DLSS está desligado. Ligue o DLSS nas opções gráficas do jogo. Se não houver, coloque PROTON_FORCE_NVAPI=1 %command% nas opções de inicialização, ou ligue “Usar o FSR do jogo” abaixo"
+  en: "it is loaded, but DLSS is off. Turn on DLSS in the game's graphics settings. If it is not there, make the change on the game's page, or turn on “Use the game's FSR” in the OptiScaler tab"
+  pt-BR: "ele foi carregado, mas o DLSS está desligado. Ligue o DLSS nas opções gráficas do jogo. Se não houver, faça a mudança que está na página do jogo, ou ligue “Usar o FSR do jogo” na aba OptiScaler"
 warning.override:
   en: "Proton kept it out. Close the game, wait a few seconds and open it again"
   pt-BR: "o Proton não deixou o ANR entrar. Feche o jogo, espere alguns segundos e abra de novo"
 warning.anti_cheat:
   en: "this game's anti-cheat keeps it out"
   pt-BR: "o anti-cheat deste jogo impede"
-launch.help:
-  en: "Open the game once so the app can finish the setup. Or add this to its launch options:"
-  pt-BR: "Abra o jogo uma vez para o app terminar a configuração. Ou coloque isto nas opções de inicialização dele:"
+launch.first:
+  en: "Start the game once and close it, with this app open. ANR loads from the next time on."
+  pt-BR: "Abra o jogo uma vez e feche, com este app aberto. A partir da próxima, o ANR entra."
+launch.or_steam:
+  en: "To have it the first time already: in Steam, open the game's Properties and put this in Launch Options, under General:"
+  pt-BR: "Para valer já na primeira vez: na Steam, abra as Propriedades do jogo e, em Geral, coloque isto nas Opções de inicialização:"
+launch.steam:
+  en: "In Steam, open the game's Properties and put this in Launch Options, under General:"
+  pt-BR: "Na Steam, abra as Propriedades do jogo e, em Geral, coloque isto nas Opções de inicialização:"
+launch.variables:
+  en: "In the settings of the launcher that starts this game, add this to the environment variables:"
+  pt-BR: "Nas configurações do launcher que abre este jogo, coloque isto nas variáveis de ambiente:"
+launch.single:
+  en: "If there is something there already, keep a single %command%."
+  pt-BR: "Se já houver algo lá, deixe um só %command%."
 launch.copy:
   en: "Copy"
   pt-BR: "Copiar"
+launch.copied:
+  en: "Copied"
+  pt-BR: "Copiado"
 driver.clash:
   en: "For smooth motion with ANR, turn this off in %{app}: %{what}."
   pt-BR: "Para o movimento ficar suave com o ANR, desligue no %{app}: %{what}."
@@ -441,23 +636,35 @@ repair.running:
   en: "Fixing ANR… %{percent}%"
   pt-BR: "Corrigindo o ANR… %{percent}%"
 game.anti_cheat:
-  en: "This game has an anti-cheat. It can keep ANR from loading, and using ANR online can get you banned."
-  pt-BR: "Este jogo tem anti-cheat. Ele pode impedir o ANR de carregar, e usar o ANR online pode causar banimento."
+  en: "This game has an anti-cheat."
+  pt-BR: "Este jogo tem anti-cheat."
+game.anti_cheat_help:
+  en: "It can keep ANR from loading, and using ANR online can get you banned."
+  pt-BR: "Ele pode impedir o ANR de carregar, e usar o ANR online pode causar banimento."
 overlay.title:
   en: "Overlay"
   pt-BR: "Overlay"
-overlay.style:
-  en: "Style"
-  pt-BR: "Formato"
+overlay.appearance:
+  en: "Look"
+  pt-BR: "Aparência"
+overlay.minimal:
+  en: "Minimal"
+  pt-BR: "Mínimo"
 overlay.pill:
   en: "Pill"
   pt-BR: "Pílula"
 overlay.card:
   en: "Card"
   pt-BR: "Cartão"
+overlay.hidden:
+  en: "Hidden"
+  pt-BR: "Oculto"
 overlay.position:
   en: "Position"
   pt-BR: "Posição"
+overlay.position_help:
+  en: "Where on the screen."
+  pt-BR: "Canto da tela."
 overlay.scale:
   en: "Size"
   pt-BR: "Tamanho"
@@ -470,12 +677,15 @@ overlay.accent:
 overlay.metrics:
   en: "Metrics"
   pt-BR: "Métricas"
+overlay.metrics_help:
+  en: "The chart and the GPU only fit in the card."
+  pt-BR: "O gráfico e a GPU só cabem no cartão."
 overlay.chart:
-  en: "Line chart"
-  pt-BR: "Gráfico de linha"
+  en: "Chart"
+  pt-BR: "Gráfico"
 overlay.note:
-  en: "Run the game in borderless window so the overlay shows."
-  pt-BR: "Use o jogo em janela sem borda para o overlay aparecer."
+  en: "Play in a borderless window so the overlay shows."
+  pt-BR: "Jogue em janela sem borda para o overlay aparecer."
 accent.white:
   en: "White"
   pt-BR: "Branco"
@@ -522,8 +732,8 @@ shortcuts.title:
   en: "Shortcuts"
   pt-BR: "Atalhos"
 shortcuts.help:
-  en: "Click a field and press the key. Esc cancels, Backspace clears."
-  pt-BR: "Clique no campo e pressione a tecla. Esc cancela, Backspace limpa."
+  en: "Click the key and press the new one. Esc cancels, Backspace clears."
+  pt-BR: "Clique na tecla e pressione a nova. Esc cancela, Backspace limpa."
 shortcuts.press:
   en: "Press a key…"
   pt-BR: "Pressione uma tecla…"
@@ -556,7 +766,19 @@ action.opti_menu:
   pt-BR: "Menu do OptiScaler"
 preferences.title:
   en: "Settings"
-  pt-BR: "Preferências"
+  pt-BR: "Ajustes"
+preferences.general:
+  en: "General"
+  pt-BR: "Geral"
+preferences.updates:
+  en: "Updates"
+  pt-BR: "Atualizações"
+preferences.privacy:
+  en: "Privacy"
+  pt-BR: "Privacidade"
+preferences.about:
+  en: "About"
+  pt-BR: "Sobre"
 preferences.language:
   en: "Language"
   pt-BR: "Idioma"
@@ -567,20 +789,29 @@ preferences.autostart:
   en: "Start with the system"
   pt-BR: "Iniciar com o sistema"
 preferences.autostart_help:
-  en: "Opens straight to the tray."
-  pt-BR: "Abre direto na bandeja."
+  en: "Opens in the background, without a window."
+  pt-BR: "Abre em segundo plano, sem janela."
 preferences.send_errors:
   en: "Send error reports"
   pt-BR: "Enviar relatórios de erro"
 preferences.send_errors_help:
   en: "Optional, and off until you turn it on. Sends the error, your system and your card, without your name, folders or games."
   pt-BR: "Opcional, e desligado até você ligar. Envia o erro, o seu sistema e a sua placa, sem o seu nome, pastas ou jogos."
+preferences.send_errors_short:
+  en: "Optional, and off until you turn it on."
+  pt-BR: "Opcional, e desligado até você ligar."
 preferences.reports:
   en: "Error reports"
   pt-BR: "Relatórios de erro"
 preferences.reports_what:
   en: "What is sent"
   pt-BR: "O que é enviado"
+preferences.reports_what_help:
+  en: "See every field before you turn it on."
+  pt-BR: "Veja cada campo antes de ligar."
+preferences.reports_see:
+  en: "See details"
+  pt-BR: "Ver detalhes"
 preferences.reports_open:
   en: "See the reports from this PC"
   pt-BR: "Ver os relatórios deste PC"
@@ -590,9 +821,6 @@ preferences.reports_none:
 preferences.version:
   en: "Latest ANR version"
   pt-BR: "Versão do ANR disponível"
-preferences.card:
-  en: "Graphics card"
-  pt-BR: "Placa de vídeo"
 preferences.checking:
   en: "Checking…"
   pt-BR: "Verificando…"
@@ -600,14 +828,23 @@ preferences.offline:
   en: "Offline"
   pt-BR: "Sem conexão"
 preferences.recordings:
-  en: "Open recordings"
-  pt-BR: "Abrir gravações"
+  en: "Recordings"
+  pt-BR: "Gravações"
+preferences.recordings_help:
+  en: "Videos and captured frames."
+  pt-BR: "Vídeos e quadros capturados."
+preferences.quit:
+  en: "Quit the app"
+  pt-BR: "Sair do app"
+preferences.quit_help:
+  en: "Without it, games have no overlay or menu."
+  pt-BR: "Sem ele, não há overlay nem menu nos jogos."
 preferences.open:
   en: "Open"
   pt-BR: "Abrir"
 preferences.auto_update:
-  en: "Update ANR automatically"
-  pt-BR: "Atualizar o ANR automaticamente"
+  en: "ANR by itself"
+  pt-BR: "ANR automaticamente"
 preferences.auto_update_help:
   en: "Only while the game is closed. Your settings stay."
   pt-BR: "Só com o jogo fechado. Suas configurações ficam."
@@ -635,9 +872,6 @@ update.failed:
 update.not_restored:
   en: "%{error}\nThe previous files could not all be put back (%{lost}). A copy is in %{copy}"
   pt-BR: "%{error}\nNem todos os arquivos anteriores voltaram (%{lost}). Há uma cópia em %{copy}"
-install.version:
-  en: "Which ANR version?"
-  pt-BR: "Qual versão do ANR?"
 install.v2:
   en: "ANR 2.0"
   pt-BR: "ANR 2.0"
@@ -674,6 +908,9 @@ install.anticheat:
 install.go:
   en: "Install"
   pt-BR: "Instalar"
+install.again:
+  en: "Try again"
+  pt-BR: "Tentar de novo"
 install.cancel:
   en: "Cancel"
   pt-BR: "Cancelar"
@@ -684,8 +921,8 @@ install.running:
   en: "Installing…"
   pt-BR: "Instalando…"
 install.done:
-  en: "ANR installed."
-  pt-BR: "ANR instalado."
+  en: "ANR installed"
+  pt-BR: "ANR instalado"
 install.bad_hash:
   en: "The download does not match the original. Try again."
   pt-BR: "O download não confere com o original. Tente de novo."
@@ -705,8 +942,8 @@ uninstall.running:
   en: "Uninstalling…"
   pt-BR: "Desinstalando…"
 uninstall.done:
-  en: "ANR removed."
-  pt-BR: "ANR removido."
+  en: "ANR removed"
+  pt-BR: "ANR removido"
 error.save:
   en: "Could not save %{path}: %{error}"
   pt-BR: "Não foi possível salvar %{path}: %{error}"
@@ -716,6 +953,15 @@ error.permission:
 error.permission_linux:
   en: "No permission to write in this folder. Check who owns it."
   pt-BR: "Sem permissão para gravar nesta pasta. Confira quem é o dono dela."
+error.no_picker:
+  en: "The system's file picker did not open. On Linux, install xdg-desktop-portal-gtk, or the one for your desktop."
+  pt-BR: "O seletor de arquivos do sistema não abriu. No Linux, instale o xdg-desktop-portal-gtk ou o do seu desktop."
+error.no_program:
+  en: "No program in your system opens this."
+  pt-BR: "Nenhum programa do seu sistema abre isto."
+error.no_display:
+  en: "The app could not open: it needs X11 or Xwayland. Turn on Xwayland in your system and try again."
+  pt-BR: "O app não abriu: ele precisa do X11 ou do Xwayland. Ative o Xwayland no seu sistema e tente de novo."
 error.config:
   en: "The settings file was invalid and was kept as config.invalid.toml."
   pt-BR: "O arquivo de configuração estava inválido e foi guardado como config.invalid.toml."
@@ -731,18 +977,27 @@ tray.quit:
 tray.notice:
   en: "ANR Companion keeps running in the tray."
   pt-BR: "O ANR Companion continua na bandeja."
-ok:
-  en: "OK"
-  pt-BR: "OK"
+tray.none:
+  en: "It keeps running. To come back, open the app again. To quit, go to Settings."
+  pt-BR: "Ele continua aberto. Para voltar, abra o app de novo. Para sair, vá em Ajustes."
 close:
   en: "Close"
   pt-BR: "Fechar"
 preferences.auto_update_app:
-  en: "Update ANR Companion automatically"
-  pt-BR: "Atualizar o ANR Companion automaticamente"
+  en: "ANR Companion by itself"
+  pt-BR: "ANR Companion automaticamente"
 preferences.auto_update_app_help:
-  en: "Takes effect the next time the app starts."
-  pt-BR: "Vale a partir da próxima abertura do app."
+  en: "Takes effect the next time it opens."
+  pt-BR: "Vale a partir da próxima abertura."
+preferences.new_version:
+  en: "New version of the app"
+  pt-BR: "Nova versão do app"
+preferences.this_version:
+  en: "Version %{version}"
+  pt-BR: "Versão %{version}"
+preferences.read:
+  en: "Read"
+  pt-BR: "Ler"
 selfupdate.update:
   en: "Update to %{version}"
   pt-BR: "Atualizar para %{version}"
@@ -760,10 +1015,16 @@ selfupdate.news:
   pt-BR: "Novidades"
 selfupdate.available:
   en: "ANR Companion %{version} is available"
-  pt-BR: "ANR Companion %{version} disponível"
+  pt-BR: "ANR Companion %{version} está disponível"
+selfupdate.available_help:
+  en: "Update now, or later in the settings."
+  pt-BR: "Atualize agora, ou depois nos ajustes."
 selfupdate.ready:
-  en: "ANR Companion %{version} is ready. Restart now or use it next time you open the app."
-  pt-BR: "ANR Companion %{version} está pronto. Reinicie agora ou use a nova versão na próxima abertura."
+  en: "ANR Companion %{version} is ready"
+  pt-BR: "ANR Companion %{version} está pronto"
+selfupdate.ready_help:
+  en: "Restart now or use it the next time the app opens."
+  pt-BR: "Reinicie agora ou use a nova versão na próxima abertura."
 selfupdate.later:
   en: "Later"
   pt-BR: "Mais tarde"
@@ -774,11 +1035,17 @@ preferences.bug:
   en: "Report a bug"
   pt-BR: "Reportar um bug"
 preferences.bug_help:
-  en: "Found a problem? Tell us on GitHub Issues."
-  pt-BR: "Encontrou um problema? Conte no GitHub Issues."
+  en: "Found a problem?"
+  pt-BR: "Encontrou um problema?"
+preferences.bug_where:
+  en: "Tell us on GitHub Issues."
+  pt-BR: "Conte no GitHub Issues."
 preferences.tour:
   en: "Introduction"
   pt-BR: "Apresentação"
+preferences.tour_help:
+  en: "See the first steps again."
+  pt-BR: "Reveja o primeiro uso."
 preferences.tour_go:
   en: "Watch"
   pt-BR: "Ver"
@@ -809,15 +1076,12 @@ onboarding.frames:
 onboarding.frames_body:
   en: "Frame Generation creates frames between the game's for smoother motion.\nSuper Resolution renders smaller and upscales with ANR's model."
   pt-BR: "O Frame Generation cria quadros entre os do jogo para dar mais fluidez.\nO Super Resolution renderiza menor e amplia com o modelo do ANR."
-onboarding.without:
-  en: "Without ANR"
-  pt-BR: "Sem ANR"
 onboarding.real:
-  en: "From the game"
-  pt-BR: "Do jogo"
+  en: "Real"
+  pt-BR: "Real"
 onboarding.generated:
-  en: "Generated by ANR"
-  pt-BR: "Gerado pelo ANR"
+  en: "Made"
+  pt-BR: "Gerado"
 onboarding.games:
   en: "From your library to the game"
   pt-BR: "Da biblioteca para o jogo"
@@ -830,6 +1094,9 @@ onboarding.pick:
 onboarding.pick_help:
   en: "From Steam or any folder"
   pt-BR: "Da Steam ou de uma pasta"
+onboarding.pick_help_linux:
+  en: "From Steam, Heroic, Lutris, Bottles or a folder"
+  pt-BR: "Da Steam, Heroic, Lutris, Bottles ou de uma pasta"
 onboarding.found_one:
   en: "1 game found"
   pt-BR: "1 jogo encontrado"
@@ -854,6 +1121,33 @@ onboarding.overlay:
 onboarding.overlay_body:
   en: "Press %{toggle} here to try it. %{menu} opens this menu over the game.\nRun the game in borderless window so the overlay shows."
   pt-BR: "Aperte %{toggle} aqui para experimentar. %{menu} abre este menu sobre o jogo.\nUse o jogo em janela sem borda para o overlay aparecer."
-onboarding.sample:
-  en: "FPS (example)"
-  pt-BR: "FPS (exemplo)"
+quick.active:
+  en: "ANR active"
+  pt-BR: "ANR ativo"
+quick.inactive:
+  en: "ANR inactive"
+  pt-BR: "ANR inativo"
+quick.on:
+  en: "On"
+  pt-BR: "Ligado"
+quick.off:
+  en: "Off"
+  pt-BR: "Desligado"
+quick.overlay:
+  en: "Overlay in the game"
+  pt-BR: "Overlay no jogo"
+quick.overlay_off:
+  en: "The overlay is off for this game. Turn it on in all settings."
+  pt-BR: "O overlay está desligado neste jogo. Ligue em todos os ajustes."
+quick.restart:
+  en: "Features and multiplier apply after the game restarts."
+  pt-BR: "Recursos e multiplicador valem depois de reiniciar o jogo."
+quick.stop:
+  en: "Stop recording"
+  pt-BR: "Parar"
+quick.capture:
+  en: "Capture"
+  pt-BR: "Capturar"
+quick.everything:
+  en: "All settings"
+  pt-BR: "Todos os ajustes"

@@ -9,6 +9,7 @@ use std::{
 use anr_companion::{
     compat::{self, Build, Compat},
     config::{Config, Saved},
+    covers,
     game::{self, Game, InstallKind, Layout, fields},
     glass::{Backdrop, Lens, Look, Pane},
     gpu::{self, Card, Load, Reading},
@@ -165,10 +166,10 @@ fn telemetry_measures_fps_from_frame_counts() {
     let v = m.view(now);
     assert_eq!((fps(&m, now), v.low_1), (Some(90.), Some(40.)));
     // What the player sees comes first, while frame generation runs.
-    let main = |v: Metrics| v.fps().map(|(fps, name)| (fps.round(), name));
-    assert_eq!(main(v), Some((270., "metric.fps_fg")));
+    let main = |v: Metrics| v.fps().map(f32::round);
+    assert_eq!(main(v), Some(270.));
     m.parse_line("[00:00:01.000] [info] frame generation feature released", now);
-    assert_eq!(main(m.view(now)), Some((90., "metric.fps_real")));
+    assert_eq!(main(m.view(now)), Some(90.));
     // A pause is not a slow frame, and the last number does not outlive it.
     let later = now + Duration::from_secs(20);
     assert_eq!(fps(&m, later), None);
@@ -315,7 +316,7 @@ fn game_detects_each_install_kind() {
         let game = Game::inspect(None, name.into(), t.0.clone(), None, true).unwrap();
         assert_eq!(game.exe_dir, t.0.join("bin"), "{name}");
         assert_eq!(game.kind, kind, "{name}");
-        assert!(game.has_dlss && game.anti_cheat, "{name}");
+        assert!(game.has_dlss() && game.anti_cheat, "{name}");
         assert_eq!(game.layout().anr_inis().len(), match kind {
             InstallKind::None => 0,
             InstallKind::Standalone | InstallKind::BetaOptiScaler | InstallKind::BetaAddon => 1,
@@ -472,6 +473,32 @@ fn game_prefers_the_shipping_exe() {
     exe(&t, "G/Binaries/Win64/setup.exe", 2000);
     assert_eq!(anr_companion::game::launch_exe(&dir), Some(dir.join("G-Win64-Shipping.exe")));
     assert_eq!(anr_companion::game::launch_exe(&t.0), None);
+}
+
+#[test]
+fn added_games_show_what_was_found_and_stay() {
+    let t = Temp::new("add");
+    // As Hogwarts Legacy keeps it, nine levels down.
+    let dlss = t.file("Epic/Wizards/Engine/Plugins/Runtime/Nvidia/DLSS/Binaries/ThirdParty/Win64/nvngx_dlss.dll", b"");
+    exe(&t, "Epic/Wizards/Phoenix/Binaries/Win64/Wizards-Win64-Shipping.exe", 10);
+    exe(&t, "Epic/Tools/setup.exe", 10);
+    exe(&t, "Epic/Retro/bin/retro.exe", 10);
+    exe(&t, "game/bin/game.exe", 10);
+    let wizards = Game::picked(t.0.join("Epic/Wizards")).unwrap();
+    assert_eq!((wizards.name.as_str(), &wizards.dlss), ("Wizards", &vec![dlss]));
+    assert_eq!(wizards.exe_dir, t.0.join("Epic/Wizards/Phoenix/Binaries/Win64"));
+    assert!(Game::picked(t.0.join("Epic/Tools")).is_none(), "an installer is no game");
+    assert!(!Game::picked(t.0.join("Epic/Retro")).unwrap().has_dlss());
+
+    let mut state = one_game(&t);
+    let id = state.add_game(wizards);
+    assert_eq!(state.game(&id).unwrap().name, "Wizards");
+    // The same game by its other folders, and a Steam game by any of its own: nothing new.
+    assert_eq!(state.add_game(Game::picked(t.0.join("Epic/Wizards/Phoenix")).unwrap()), id);
+    assert_eq!(state.add_game(Game::picked(t.0.join("game/bin")).unwrap()), "g");
+    assert_eq!(state.games.len(), 2);
+    let saved = AppState::new(t.0.join("config.toml")).manual_games();
+    assert_eq!(saved, [("Wizards".into(), t.0.join("Epic/Wizards"), None)]);
 }
 
 const STANDALONE: &str = "anr/anr_standalone_install.json";
@@ -843,9 +870,10 @@ fn old_cards_are_told_apart() {
 #[test]
 fn card_load_skips_missing_sensors() {
     let load = Load { percent: Some(97), celsius: Some(64), watts: Some(231) };
-    assert_eq!(load.text().as_deref(), Some("97% · 64 °C · 231 W"));
-    assert_eq!(Load { celsius: None, ..load }.text().as_deref(), Some("97% · 231 W"));
-    assert_eq!(Load { percent: Some(5), ..Load::default() }.heat(), None);
+    let text = |load: Load| load.text().map(|(load, name)| format!("{load} | {name}"));
+    assert_eq!(text(load).as_deref(), Some("97% · 64 °C | GPU · 231 W"));
+    assert_eq!(text(Load { celsius: None, ..load }).as_deref(), Some("97% | GPU · 231 W"));
+    assert_eq!(text(Load { percent: Some(5), ..Load::default() }).as_deref(), Some("5% | GPU"));
     assert_eq!(Load::default().text(), None);
 
     // The sensors change all the time; only the driver's settings are worth drawing a page again.
@@ -1175,10 +1203,10 @@ fn files(dir: &std::path::Path) -> BTreeMap<PathBuf, Vec<u8>> {
 /// Black on the left half, white on the right.
 fn halves() -> Backdrop {
     let pixels = (0..80 * 40).flat_map(|i| [if i % 80 < 40 { 0 } else { 255 }; 4]).collect();
-    Backdrop::new(pixels, 80, 40, false).unwrap()
+    Backdrop::new(pixels, 80, 40).unwrap()
 }
 
-const LOOK: Look = Look { band: 20., bend: 60., tint: 0.64, rim: 0.4, lift: 0., color: 0.35 };
+const LOOK: Look = Look { band: 20., bend: 60., tint: 0.64, rim: 0.4, color: 0.35 };
 
 fn glass_pixel(backdrop: &Backdrop, look: Look, origin: [f32; 2], at: [f32; 2]) -> [u8; 4] {
     let pane = Pane { origin, size: [300., 200.], radius: 24., window: [800., 400.], look };
@@ -1198,9 +1226,9 @@ fn glass_bends_light_at_its_edge_only() {
 
 #[test]
 fn glass_keeps_white_text_readable_over_white() {
-    let white = Backdrop::new(vec![255; 64 * 64 * 4], 64, 64, false).unwrap();
+    let white = Backdrop::new(vec![255; 64 * 64 * 4], 64, 64).unwrap();
     let linear = |c: u8| (f32::from(c) / 255.).powf(2.2);
-    for (look, contrast) in [(material::PANEL, 7.), (material::RAIL, 7.), (material::DROP, 4.5)] {
+    for (look, contrast) in [(material::PANEL, 7.)] {
         let pixel = glass_pixel(&white, look, [100., 100.], [150., 100.]);
         let luminance = 0.0722 * linear(pixel[0]) + 0.7152 * linear(pixel[1]) + 0.2126 * linear(pixel[2]);
         assert!(1.05 / (luminance + 0.05) > contrast, "{look:?}: {pixel:?}");
@@ -1209,7 +1237,7 @@ fn glass_keeps_white_text_readable_over_white() {
 
 #[test]
 fn glass_is_neutral_in_the_middle_and_true_at_the_edge() {
-    let red = Backdrop::new([0, 0, 255, 255].repeat(64 * 64), 64, 64, false).unwrap();
+    let red = Backdrop::new([0, 0, 255, 255].repeat(64 * 64), 64, 64).unwrap();
     let spread = |at: [f32; 2]| {
         let pixel = glass_pixel(&red, material::PANEL, [100., 100.], at);
         i32::from(pixel[2]) - i32::from(pixel[1])
@@ -1228,17 +1256,17 @@ fn glass_has_round_corners_and_refuses_bad_buffers() {
     assert_eq!([alpha(0, 0), alpha(299, 199), alpha(150, 0), alpha(150, 100)], [0, 0, 255, 255]);
 
     // A picture of another shape needs a new lens.
-    let other = Backdrop::new(vec![9; 64 * 64 * 4], 64, 64, false).unwrap();
+    let other = Backdrop::new(vec![9; 64 * 64 * 4], 64, 64).unwrap();
     assert!(lens.fits(&halves()) && !lens.fits(&other));
-    assert!(Backdrop::new(vec![0; 12], 2, 2, false).is_none());
-    assert!(Backdrop::new(vec![0; 64], 64, 64, false).is_none());
+    assert!(Backdrop::new(vec![0; 12], 2, 2).is_none());
+    assert!(Backdrop::new(vec![0; 64], 64, 64).is_none());
 }
 
 /// Bending near the picture's own borders must not read outside it.
 #[test]
 fn glass_stays_inside_the_picture() {
-    for (width, height, cover) in [(16, 16, false), (1280, 720, false), (1920, 620, true), (300, 900, true)] {
-        let backdrop = Backdrop::new(vec![128; width * height * 4], width, height, cover).unwrap();
+    for (width, height) in [(16, 16), (1280, 720), (1920, 620), (300, 900)] {
+        let backdrop = Backdrop::new(vec![128; width * height * 4], width, height).unwrap();
         for origin in [[-40., -40.], [0., 0.], [700., 300.]] {
             let look = Look { bend: 400., ..material::PANEL };
             let pane = Pane { origin, size: [140., 140.], radius: 24., window: [800., 400.], look };
@@ -1254,7 +1282,7 @@ fn glass_ignores_a_paused_game() {
     assert!(still.resembles(&halves()));
     let mut pixels: Vec<u8> = (0..80 * 40).flat_map(|i| [if i % 80 < 40 { 0 } else { 255 }; 4]).collect();
     pixels[..80 * 4 * 8].fill(200);
-    assert!(!still.resembles(&Backdrop::new(pixels, 80, 40, false).unwrap()));
+    assert!(!still.resembles(&Backdrop::new(pixels, 80, 40).unwrap()));
 }
 
 #[test]
@@ -1360,6 +1388,182 @@ fn wine_prefixes_learn_the_override_and_forget_it() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn games_of_other_launchers_come_with_their_prefix_and_how_to_start() {
+    use anr_companion::platform;
+    let t = Temp::new("launchers");
+    let home = t.0.join("home");
+    let at = |path: &str| format!("{}/{path}", home.display());
+    let program = |path: &str| exe(&t, &format!("home/{path}"), 10);
+    let config = |path: &str, text: &str| t.file(&format!("home/{path}"), text.replace("/HOME", &at("")[..at("").len() - 1]).as_bytes());
+
+    // Heroic as a package: Epic, GOG and a game added by hand.
+    program("Games/Heroic/Quail/bin/quail.exe");
+    program("Games/Heroic/Pack/pack.exe");
+    program("Games/Heroic/Witch/witch.exe");
+    program("Games/Own/Own/Binaries/Win64/Own-Win64-Shipping.exe");
+    config(".config/heroic/legendaryConfig/legendary/installed.json", r#"{
+        "Quail": {"app_name": "Quail", "title": "Quail Quest", "install_path": "/HOME/Games/Heroic/Quail", "is_dlc": false},
+        "Pack": {"app_name": "Pack", "title": "A pack", "install_path": "/HOME/Games/Heroic/Pack", "is_dlc": true}}"#);
+    config(".config/heroic/gog_store/installed.json", r#"{"installed": [
+        {"appName": "1207", "install_path": "/HOME/Games/Heroic/Witch", "platform": "windows", "is_dlc": false},
+        {"appName": "9", "install_path": "/HOME/Games/Heroic/Gone", "platform": "windows", "is_dlc": false}]}"#);
+    config(".config/heroic/store_cache/gog_library.json", r#"{"games": [{"app_name": "1207", "title": "The Witch", "art_square": "https://gog/witch.jpg"}]}"#);
+    config(".config/heroic/store_cache/legendary_library.json", r#"{"library": [{"app_name": "Quail", "art_square": "https://epic/quail"}]}"#);
+    // Heroic's own copies: Epic's by the address with a size, the others' by the address alone.
+    let cached = |address: &str| at(&format!(".config/heroic/images-cache/{}", covers::hash(address)));
+    for address in ["https://epic/quail?h=400&resize=1&w=300", "https://gog/witch.jpg"] {
+        fs::create_dir_all(at(".config/heroic/images-cache")).unwrap();
+        fs::write(cached(address), b"picture").unwrap();
+    }
+    config("Pictures/My own.png", "picture");
+    config(".config/heroic/sideload_apps/library.json", r#"{"games": [
+        {"app_name": "x1", "title": "Own Game", "art_square": "file:///HOME/Pictures/My own.png", "install": {"executable": "/HOME/Games/Own/Own/Binaries/Win64/Own-Win64-Shipping.exe"}},
+        {"app_name": "x2", "title": "Native", "install": {"executable": "/HOME/Games/Own/native"}}]}"#);
+    config(".config/heroic/GamesConfig/Quail.json", r#"{"Quail": {"winePrefix": "/HOME/Games/Prefixes/Quail"}, "version": "v0"}"#);
+    config("Games/Prefixes/Quail/pfx/user.reg", "WINE REGISTRY Version 2\n");
+    // Heroic as a Flatpak: a folder of the home it sees is in its own.
+    program(".var/app/com.heroicgameslauncher.hgl/Shop/Lark/lark.exe");
+    config(".var/app/com.heroicgameslauncher.hgl/config/heroic/nile_config/nile/installed.json",
+        r#"[{"id": "amzn1", "version": "1", "path": "/HOME/Shop/Lark"}]"#);
+    // Lutris, with a line as long as PyYAML allows, and a game it knows only by its slug.
+    program("Games/Some Long Folder With Many Words In It/drive_c/GOG Games/The Long Game/bin/game.exe");
+    config(".local/share/lutris/games/long-1700000000.yml", "game:\n  arch: win64\n  exe: /HOME/Games/Some Long Folder With Many Words In It/drive_c/GOG Games/The Long\n    Game/bin/game.exe\n  prefix: /HOME/Games/Some Long Folder With Many Words In It\ngame_slug: the-long-game\nname: 'The Long Game: Director''s Cut'\nwine: {}\nyear: 2077\n");
+    config(".local/share/lutris/coverart/the-long-game.jpg", "picture");
+    program("Games/pfx/drive_c/Tiny/tiny.exe");
+    config(".config/lutris/games/tiny-rpg-2-1700000001.yml", "game:\n  exe: drive_c/Tiny/tiny.exe\n  prefix: ~/Games/pfx\n");
+    // Straight in the home folder: the home is not a game.
+    program("loose.exe");
+    config(".config/lutris/games/loose-1700000002.yml", "game:\n  exe: /HOME/loose.exe\n");
+    config(".config/lutris/games/broken-1700000003.yml", "game: [\n");
+    // Bottles, whose Flatpak is the usual one.
+    let bottle = ".var/app/com.usebottles.bottles/data/bottles/bottles/My-Games";
+    program(&format!("{bottle}/drive_c/Games/Old RPG/rpg.exe"));
+    program(&format!("{bottle}/drive_c/New/new.exe"));
+    program(&format!("{bottle}/drive_c/Gone/gone.exe"));
+    config(&format!("{bottle}/user.reg"), "WINE REGISTRY Version 2\n");
+    config(&format!("{bottle}/grids/a1.png"), "picture");
+    config(".var/app/com.usebottles.bottles/data/bottles/library.yml", "u1:\n  bottle:\n    name: Another\n    path: Another\n  name: Old RPG\n  thumbnail: grid:b2.png\nu2:\n  bottle:\n    name: My Games\n    path: My-Games\n  name: Old RPG\n  thumbnail: grid:a1.png\n");
+    config(&format!("{bottle}/bottle.yml"), "External_Programs:\n  a:\n    name: Old RPG\n    path: C:\\Games\\Old RPG\\rpg.exe\n    removed: false\n  b:\n    name: New\n    path: /var/data/bottles/bottles/My-Games/drive_c/New/new.exe\n  c:\n    name: Gone\n    path: C:\\Gone\\gone.exe\n    removed: true\nName: My Games\n");
+
+    let games = platform::games_of(&home, &home.join(".config"), &home.join(".local/share"));
+    let mut found: Vec<_> = games.iter().map(|g| (g.name.as_str(), g.launch.join(" "))).collect();
+    found.sort();
+    let bottles = "flatpak run --command=bottles-cli com.usebottles.bottles run -b My Games -p";
+    assert_eq!(found, [
+        ("Lark", "heroic://launch/nile/amzn1".to_owned()),
+        ("New", format!("{bottles} New")),
+        ("Old RPG", format!("{bottles} Old RPG")),
+        ("Own Game", "heroic://launch/sideload/x1".into()),
+        ("Quail Quest", "heroic://launch/legendary/Quail".into()),
+        ("The Long Game: Director's Cut", "lutris:rungame/the-long-game".into()),
+        ("The Witch", "heroic://launch/gog/1207".into()),
+        ("Tiny Rpg 2", "lutris:rungame/tiny-rpg-2".into()),
+    ]);
+    let named = |name: &str| games.iter().find(|g| g.name == name).unwrap();
+    assert_eq!(named("Own Game").root, home.join("Games/Own"), "all of an Unreal game");
+    assert_eq!(wine::prefix(named("Quail Quest"), None), Some(home.join("Games/Prefixes/Quail/pfx")));
+    assert_eq!(wine::prefix(named("Old RPG"), None), Some(home.join(bottle)));
+    assert_eq!(wine::prefix(named("Tiny Rpg 2"), None), None, "never started");
+    for (name, cover) in [
+        ("Quail Quest", Some(cached("https://epic/quail?h=400&resize=1&w=300"))),
+        ("The Witch", Some(cached("https://gog/witch.jpg"))),
+        ("Own Game", Some(at("Pictures/My own.png"))),
+        ("The Long Game: Director's Cut", Some(at(".local/share/lutris/coverart/the-long-game.jpg"))),
+        ("Old RPG", Some(at(&format!("{bottle}/grids/a1.png")))),
+        ("Lark", None),
+        ("New", None),
+        ("Tiny Rpg 2", None),
+    ] {
+        assert_eq!(named(name).cover, cover.map(PathBuf::from), "{name}");
+    }
+
+    // Added to Steam by hand: the prefix goes by the short number, the address by the long one.
+    program("Games/Extra/extra.exe");
+    let mut vdf = b"\0shortcuts\0\x000\0".to_vec();
+    for (id, name, program) in [(2_786_274_309_u32, "Extra", at("Games/Extra/extra.exe")), (2_492_174_738, "Browser", "firefox".into())] {
+        vdf.extend([b"\x02appid\0", &id.to_le_bytes()[..]].concat());
+        vdf.extend(format!("\x01AppName\0{name}\0\x01Exe\0\"{program}\"\0\x01StartDir\0\"./\"\0").as_bytes());
+    }
+    t.file("steam/userdata/7/config/shortcuts.vdf", &vdf);
+    let steam = steamlocate::SteamDir::from_dir(&t.0.join("steam")).unwrap();
+    let extra = platform::shortcuts(&steam, &home);
+    assert_eq!(extra.len(), 1);
+    assert_eq!((extra[0].name.as_str(), &extra[0].launch[0]), ("Extra", &"steam://rungameid/11966957034873552896".to_owned()));
+    assert_eq!(extra[0].cover, None);
+    let chosen = t.file("steam/userdata/7/config/grid/2786274309p.png", b"picture");
+    assert_eq!(platform::shortcuts(&steam, &home)[0].cover, Some(chosen));
+    t.file("steam/steamapps/compatdata/2786274309/pfx/user.reg", b"");
+    assert_eq!(wine::prefix(&extra[0], None), Some(t.0.join("steam/steamapps/compatdata/2786274309/pfx")));
+
+    // One that was added to the library by hand stays as it was, and learns how to start.
+    let mut library = vec![Game::picked(home.join("Games/Heroic/Quail")).unwrap()];
+    let before = library[0].id.clone();
+    game::add_launched(&mut library, games);
+    assert_eq!(library.len(), 8);
+    assert_eq!((&library[0].id, library[0].name.as_str(), library[0].manual), (&before, "Quail", true));
+    assert_eq!(library[0].launch, ["heroic://launch/legendary/Quail"]);
+    // It keeps that after an install.
+    let mut state = AppState::new(t.0.join("config.toml"));
+    state.set_games(library);
+    state.refresh_game(&before);
+    let game = state.game(&before).unwrap();
+    assert!(!game.launch.is_empty() && game.prefix.is_some() && game.cover.is_some());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_game_page_says_why_there_is_no_overlay() {
+    let t = Temp::new("hidden");
+    exe(&t, "game/game.exe", 10);
+    t.fixture("game/anr/anr.ini", "anr.ini");
+    let mut state = one_game(&t);
+    let (exe, pid) = (t.0.join("game/game.exe"), std::process::id());
+    state.set_processes([(pid, exe.as_path())].into_iter());
+    state.inspect(pid, &exe, &["/proton/lib/wine/x86_64-unix/winex11.so".into()], false, true);
+    assert_eq!(state.hidden, None);
+    assert!(state.inspect(pid, &exe, &["/proton/lib/wine/x86_64-unix/winewayland.so".into()], false, false));
+    assert_eq!(state.hidden, Some("game.overlay_wayland"));
+    state.set_processes(std::iter::empty());
+    assert_eq!(state.hidden, None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn what_to_set_is_said_the_way_the_launcher_wants_it() {
+    let t = Temp::new("variables");
+    exe(&t, "steamapps/common/game/game.exe", 10);
+    t.file("steamapps/common/game/OptiScaler/anr_optiscaler_install.json", br#"{"proxy": "winmm.dll"}"#);
+    t.file("steamapps/common/game/OptiScaler.ini", b"");
+    let root = t.0.join("steamapps/common/game");
+    let game = |address: &str| {
+        let game = Game::inspect(Some("steam:7".into()), "Game".into(), root.clone(), None, false).unwrap();
+        Game { launch: vec![address.into()], ..game }
+    };
+    let (steam, heroic) = (game("steam://rungameid/7"), game("heroic://launch/gog/7"));
+    let mut state = AppState::new(t.0.join("config.toml"));
+    assert!(state.awaits_start(&steam) && state.awaits_start(&heroic));
+    assert_eq!(state.variables(&steam), ["WINEDLLOVERRIDES=\"winmm=n,b\""]);
+    assert!(state.variables(&heroic).is_empty(), "starting it once is enough");
+
+    // It was started: the app writes to the prefix by itself.
+    t.file("steamapps/compatdata/7/pfx/user.reg", b"");
+    assert!(!state.awaits_start(&steam) && state.variables(&steam).is_empty());
+
+    // Everything a running game needs goes in one line.
+    state.set_games(vec![steam.clone()]);
+    let (exe, pid) = (root.join("game.exe"), std::process::id());
+    state.card = Some(Card { vendor: gpu::AMD, device: 1, name: String::new(), driver: String::new() });
+    state.set_processes([(pid, exe.as_path())].into_iter());
+    let loaded = ["d3d12.dll".into(), root.join("winmm.dll").display().to_string(), "/wine/winewayland.so".into()];
+    state.inspect(pid, &exe, &loaded, true, true);
+    state.metrics.silent = true;
+    assert_eq!(state.variables(&steam), ["PROTON_ENABLE_WAYLAND=0", "PROTON_FORCE_NVAPI=1"]);
+    state.set_hud_enabled("steam:7", false);
+    assert_eq!(state.variables(&steam), ["PROTON_FORCE_NVAPI=1"], "nobody wants the overlay there");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_name_is_not_blamed_when_wine_was_never_told_about_it() {
     let t = Temp::new("blocked");
     exe(&t, "game/game.exe", 10);
@@ -1372,6 +1576,7 @@ fn a_name_is_not_blamed_when_wine_was_never_told_about_it() {
     state.set_processes([(pid, exe.as_path())].into_iter());
     state.inspect(pid, &exe, &["d3d12.dll".into()], true, true);
     assert_eq!(state.silence(), "warning.override");
+    assert_eq!(anr_companion::state::advice(state.silence()), "hud.reopen", "not to turn on DLSS");
     assert!(state.config.games.get("g").is_none_or(|g| g.refused.is_empty()));
 }
 
@@ -1463,6 +1668,17 @@ fn error_reports_are_off_until_the_user_turns_them_on() {
     assert!(report::send("error", "not any more", "").is_none());
 }
 
+/// The tour asks new users. Who comes from a version without reports hears about them once, after the update.
+#[test]
+fn an_update_from_before_error_reports_asks_about_them() {
+    for seen in ["", "0.1.2", "0.1.3"] {
+        assert!(report::never_asked(seen), "{seen}");
+    }
+    for seen in ["0.1.4", "0.1.10", "0.2.0"] {
+        assert!(!report::never_asked(seen), "{seen}");
+    }
+}
+
 #[test]
 fn an_error_report_reaches_the_project_the_address_names() {
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1495,4 +1711,81 @@ fn an_error_report_reaches_the_project_the_address_names() {
     // The address is a blank one, so Sentry does not look the user's up.
     assert_eq!(lines[2]["user"], serde_json::json!({ "ip_address": "0.0.0.0" }));
     assert!(lines[2]["server_name"].is_null(), "{body}");
+}
+
+#[test]
+fn a_cover_shows_two_letters_of_the_name() {
+    for (name, letters) in [
+        ("Alan Wake 2", "AW"),
+        ("The Witcher 3: Wild Hunt", "W3"),
+        ("Baldur's Gate 3", "BG"),
+        ("Cyberpunk 2077", "CY"),
+        ("Control", "CO"),
+        ("2048", "20"),
+        ("", ""),
+    ] {
+        assert_eq!(anr_companion::ui::library::initials(name), letters, "{name}");
+    }
+}
+
+#[test]
+fn steam_covers_are_found_wherever_steam_keeps_them() {
+    let t = Temp::new("steam-covers");
+    let steam = t.0.join("steam");
+    let cover = |id| covers::of_steam(&steam, id);
+    assert_eq!(cover(1), None);
+    let cache = |path: &str| t.file(&format!("steam/appcache/librarycache/{path}"), b"picture");
+    // The three layouts of its cache. What lies beside a cover is not one.
+    for other in ["header.jpg", "library_hero.jpg", "logo.png", "0a1b/library_header.jpg"] {
+        cache(&format!("1/{other}"));
+    }
+    assert_eq!(cover(1), None);
+    let (own, hashed) = (cache("2/library_600x900.jpg"), cache("3/0a1b/library_capsule.jpg"));
+    let (spoken, old) = (cache("4/0a1b/library_600x900_brazilian.jpg"), cache("5_library_600x900.jpg"));
+    assert_eq!([2, 3, 4, 5].map(cover), [own, hashed, spoken, old].map(Some));
+    // What somebody chose in Steam comes before.
+    let chosen = t.file("steam/userdata/42/config/grid/2p.jpg", b"picture");
+    assert_eq!(cover(2), Some(chosen));
+}
+
+#[test]
+fn a_cover_of_the_users_stays_until_it_is_taken_back() {
+    let t = Temp::new("own-cover");
+    exe(&t, "game/game.exe", 10);
+    let mut state = one_game(&t);
+    let id = state.games[0].id.clone();
+    let theirs = t.0.join("launcher.jpg");
+    state.games[0].cover = Some(theirs.clone());
+    let shown = |state: &AppState| state.cover(&state.games[0]);
+    assert_eq!(shown(&state), Some(theirs.clone()));
+
+    let picture = |name: &str, color: [u8; 3], [width, height]: [u32; 2]| {
+        let path = t.0.join(name);
+        image::RgbImage::from_pixel(width, height, image::Rgb(color)).save(&path).unwrap();
+        path
+    };
+    let red = covers::copy(&picture("red.png", [255, 0, 0], [1600, 900])).unwrap();
+    let blue = covers::copy(&picture("blue.webp", [0, 0, 255], [30, 40])).unwrap();
+    assert_eq!(covers::copy(&t.file("notes.png", b"not a picture")), None);
+    assert_eq!(covers::copy(&t.0.join("gone.png")), None);
+
+    state.set_cover(&id, Some(&red));
+    let first = shown(&state).unwrap();
+    // The copy stays when the file goes, and after a start. GPUI wants blue first.
+    fs::remove_file(t.0.join("red.png")).unwrap();
+    let pixels = covers::load(&first).unwrap();
+    let [b, _, r, _] = pixels.get_pixel(0, 0).0;
+    assert!((pixels.width(), pixels.height()) == (360, 480) && r > 240 && b < 15, "{r} {b}");
+    assert_eq!(Config::load(&t.0.join("config.toml")).0.games[&id].cover, state.config.games[&id].cover);
+
+    // A new one takes the place of the old, unless another game has that too.
+    state.set_cover("other", Some(&red));
+    state.set_cover(&id, Some(&blue));
+    let second = shown(&state).unwrap();
+    assert!(first != second && first.is_file() && second.is_file());
+    state.set_cover("other", None);
+    assert!(!first.exists());
+    state.set_cover(&id, None);
+    assert!(!second.exists() && state.notices.is_empty());
+    assert_eq!(shown(&state), Some(theirs));
 }

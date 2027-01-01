@@ -8,10 +8,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 use crate::{
-    compat,
+    compat, covers,
     gpu::{self, Card},
     ini::IniFile,
     state::lower,
@@ -47,14 +47,23 @@ pub struct Game {
     pub kind: InstallKind,
     /// Every folder below `root` with an ANR of ours, by its install record.
     pub installs: Vec<PathBuf>,
-    pub has_dlss: bool,
+    /// The DLSS libraries it came with. Without one, ANR may have nothing to take the place of.
+    pub dlss: Vec<PathBuf>,
     pub anti_cheat: bool,
     /// The graphics APIs in it, when its files tell.
     pub build: Option<compat::Build>,
     pub manual: bool,
+    /// What starts it: an address, or a program and its arguments. Empty: its own `.exe`.
+    pub launch: Vec<String>,
+    /// The Wine prefix its launcher gives it, on Linux.
+    pub prefix: Option<PathBuf>,
+    /// The picture its launcher has of it.
+    pub cover: Option<PathBuf>,
 }
 
-const MAX_DEPTH: usize = 6;
+/// How deep to look into a game's folder. Unreal games keep DLSS nine levels down:
+/// `Engine/Plugins/Runtime/Nvidia/DLSS/Binaries/ThirdParty/Win64/nvngx_dlss.dll`.
+pub const MAX_DEPTH: usize = 10;
 const NOT_THE_GAME: [&str; 9] =
     ["crash", "setup", "redist", "unins", "installer", "launcher", "easyanticheat", "battleye", "start_protected"];
 /// The names OptiScaler can load under, in the order to try them.
@@ -82,8 +91,8 @@ fn walk(dir: &Path, depth: usize, visit: &mut impl FnMut(&fs::DirEntry, bool)) {
 struct Scan {
     shipping: Option<PathBuf>,
     others: Vec<(u64, PathBuf)>,
-    /// Folders with the game's own DLSS.
-    dlss: HashSet<PathBuf>,
+    /// The game's own DLSS libraries.
+    dlss: Vec<PathBuf>,
     installs: Vec<PathBuf>,
     anti_cheat: bool,
 }
@@ -110,7 +119,8 @@ fn scan(root: &Path, depth: usize) -> Scan {
         }
         // ANR ships its own nvngx_dlss*.dll under OptiScaler/custom.
         if is_dlss(&name) && !path.components().any(|c| c.as_os_str() == "OptiScaler") {
-            found.dlss.insert(dir.to_owned());
+            found.dlss.push(path);
+            return;
         }
         if !name.ends_with(".exe") || NOT_THE_GAME.iter().any(|w| name.contains(w)) {
             return;
@@ -131,10 +141,10 @@ fn is_dlss(name: &str) -> bool {
 
 impl Scan {
     /// Next to DLSS first: a bigger `.exe` elsewhere is a tool, an installer or the DirectX 11 build.
-    fn executable(self) -> Option<PathBuf> {
-        let Scan { shipping, others, dlss, .. } = self;
-        let best = others.into_iter().max_by_key(|(size, exe)| (exe.parent().is_some_and(|d| dlss.contains(d)), *size));
-        shipping.or(best.map(|(_, path)| path))
+    fn executable(&self) -> Option<&PathBuf> {
+        let by_dlss = |exe: &Path| self.dlss.iter().any(|dll| dll.parent() == exe.parent());
+        let best = self.others.iter().max_by_key(|(size, exe)| (by_dlss(exe), *size));
+        self.shipping.as_ref().or(best.map(|(_, path)| path))
     }
 }
 
@@ -146,7 +156,7 @@ pub fn is_helper(exe: &Path) -> bool {
 
 /// Only launch executables directly inside the selected game directory.
 pub fn launch_exe(dir: &Path) -> Option<PathBuf> {
-    scan(dir, 1).executable()
+    scan(dir, 1).executable().cloned()
 }
 
 /// Folder of the game's `.exe`: the Unreal shipping one, else one next to DLSS, else the biggest that is no helper.
@@ -178,19 +188,16 @@ fn addon_dir(exe_dir: &Path, beta: bool) -> Option<PathBuf> {
 
 /// Every process and its executable. Takes a while: not for the UI thread, and not often.
 pub fn processes() -> Vec<(u32, PathBuf)> {
-    let Ok(mut system) = System::new().map_err(|e| log::error!("process list: {e}")) else { return Vec::new() };
-    // Linux would list every thread as a process of its own.
-    let what = ProcessRefreshKind::nothing().without_tasks().with_exe(UpdateKind::OnlyIfNotSet);
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, what);
-    let exe = |pid: u32, process: &sysinfo::Process| {
-        // Under Wine the process is Wine: the platform knows which `.exe` it runs.
-        #[cfg(target_os = "linux")]
-        let (exe, _) = (crate::platform::exe_of(pid), process);
-        #[cfg(not(target_os = "linux"))]
-        let exe = process.exe().map(Path::to_owned);
-        Some((pid, exe?))
-    };
-    system.processes().iter().filter_map(|(pid, p)| exe(pid.as_u32(), p)).collect()
+    // Under Wine the process is Wine: the platform knows which `.exe` it runs.
+    #[cfg(target_os = "linux")]
+    return crate::platform::processes();
+    #[cfg(not(target_os = "linux"))]
+    {
+        let Ok(mut system) = System::new().map_err(|e| log::error!("process list: {e}")) else { return Vec::new() };
+        let what = ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::OnlyIfNotSet);
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, what);
+        system.processes().iter().filter_map(|(pid, p)| Some((pid.as_u32(), p.exe()?.to_owned()))).collect()
+    }
 }
 
 /// Whether anything in a game's folder is running.
@@ -255,11 +262,24 @@ pub fn manual_id(exe_dir: &Path) -> String {
 }
 
 impl Game {
+    /// Whether Steam starts it: then there is one line for its launch options.
+    pub fn on_steam(&self) -> bool {
+        self.launch.first().is_some_and(|address| address.starts_with("steam://"))
+    }
+
+    /// A folder the user picked, as a game with its name.
+    pub fn picked(root: PathBuf) -> Option<Game> {
+        // Processes show resolved paths.
+        #[cfg(target_os = "linux")]
+        let root = fs::canonicalize(&root).unwrap_or(root);
+        let name = root.file_name().map_or_else(|| root.display().to_string(), |n| n.to_string_lossy().into_owned());
+        Game::inspect(None, name, root, None, true)
+    }
+
     /// Looks at a game folder. `None` when there is no `.exe` to install next to.
     pub fn inspect(id: Option<String>, name: String, root: PathBuf, exe_dir: Option<PathBuf>, manual: bool) -> Option<Game> {
         let mut found = scan(&root, MAX_DEPTH);
-        let (has_dlss, anti_cheat) = (!found.dlss.is_empty(), found.anti_cheat);
-        let installs = std::mem::take(&mut found.installs);
+        found.dlss.sort();
         let exe_dir = exe_dir.filter(|d| d.is_dir())
             .or_else(|| found.executable()?.parent().map(Path::to_owned))?;
         Some(Game {
@@ -269,10 +289,13 @@ impl Game {
             build: compat::build(&exe_dir),
             root,
             exe_dir,
-            installs,
-            has_dlss,
-            anti_cheat,
+            installs: found.installs,
+            dlss: found.dlss,
+            anti_cheat: found.anti_cheat,
             manual,
+            launch: Vec::new(),
+            prefix: None,
+            cover: None,
         })
     }
 
@@ -289,16 +312,31 @@ impl Game {
         self.installs.iter().filter(move |dir| lower(dir) != here)
     }
 
+    /// Whether `other` is this same game, found another way. Anything inside a launcher's game belongs to it.
+    pub fn covers(&self, other: &Game) -> bool {
+        let (root, exe_dir) = (lower(&self.root), lower(&other.exe_dir));
+        root == lower(&other.root) || lower(&self.exe_dir) == exe_dir || (!self.manual && exe_dir.starts_with(root))
+    }
+
+    pub fn has_dlss(&self) -> bool {
+        !self.dlss.is_empty()
+    }
+
     pub fn layout(&self) -> Layout {
         Layout::of(&self.exe_dir, self.kind)
     }
 }
 
-/// Steam games plus the folders the user added. A missing Steam is an empty list, not an error.
+/// Steam games, the ones of other launchers on Linux, and the folders the user added. A missing launcher is an empty
+/// list, not an error.
 pub fn discover(manual: &[(String, PathBuf, Option<PathBuf>)]) -> Vec<Game> {
     let mut games = Vec::new();
     let mut seen = HashSet::new();
+    #[cfg(target_os = "linux")]
+    let mut elsewhere = crate::platform::launcher_games();
     for steam in steamlocate::locate_all().unwrap_or_default() {
+        #[cfg(target_os = "linux")]
+        elsewhere.extend(dirs::home_dir().map(|home| crate::platform::shortcuts(&steam, &home)).unwrap_or_default());
         let Ok(libraries) = steam.libraries() else { continue };
         for library in libraries.flatten() {
             for app in library.apps().flatten() {
@@ -314,15 +352,34 @@ pub fn discover(manual: &[(String, PathBuf, Option<PathBuf>)]) -> Vec<Game> {
                 #[cfg(target_os = "linux")]
                 let root = fs::canonicalize(&root).unwrap_or(root);
                 let game = Game::inspect(Some(format!("steam:{}", app.app_id)), name, root, None, false);
-                games.extend(game);
+                let launch = vec![format!("steam://rungameid/{}", app.app_id)];
+                let cover = covers::of_steam(steam.path(), app.app_id);
+                games.extend(game.map(|game| Game { launch, cover, ..game }));
             }
         }
     }
     for (name, root, exe_dir) in manual {
         games.extend(Game::inspect(None, name.clone(), root.clone(), exe_dir.clone(), true));
     }
+    #[cfg(target_os = "linux")]
+    add_launched(&mut games, elsewhere);
     games.sort_by_cached_key(|g| g.name.to_lowercase());
     games
+}
+
+/// Adds the games of other launchers. One that is there already, by hand or from another launcher, only learns how to
+/// start and what it looks like.
+pub fn add_launched(games: &mut Vec<Game>, launched: Vec<Game>) {
+    for game in launched {
+        let Some(known) = games.iter_mut().find(|known| known.covers(&game)) else {
+            games.push(game);
+            continue;
+        };
+        if known.launch.is_empty() {
+            (known.launch, known.prefix) = (game.launch, game.prefix);
+        }
+        known.cover = known.cover.take().or(game.cover);
+    }
 }
 
 /// Where an install keeps its settings and logs.
@@ -401,24 +458,22 @@ pub enum Group {
     Features,
     FrameGen,
     Quality,
-    Recording,
     Advanced,
-    OptiScaler,
+    /// OptiScaler's own: what draws the frames, then the rest.
+    Upscaling,
+    Tuning,
 }
 
 impl Group {
-    pub const ALL: [Group; 6] =
-        [Self::Features, Self::FrameGen, Self::Quality, Self::Recording, Self::Advanced, Self::OptiScaler];
-
     /// Locale key.
     pub fn id(self) -> &'static str {
         match self {
             Self::Features => "features",
             Self::FrameGen => "framegen",
             Self::Quality => "quality",
-            Self::Recording => "recording",
             Self::Advanced => "advanced",
-            Self::OptiScaler => "optiscaler",
+            Self::Upscaling => "upscaling",
+            Self::Tuning => "tuning",
         }
     }
 }
@@ -464,7 +519,11 @@ const fn field(id: &'static str, group: Group, files: &'static [File], key: &'st
 }
 
 const fn opti(id: &'static str, section: &'static str, key: &'static str, control: Control) -> Field {
-    Field { id, group: Group::OptiScaler, applies: Applies::OptiScaler, files: OPTI, section: Some(section), key, control }
+    Field { id, group: Group::Tuning, applies: Applies::OptiScaler, files: OPTI, section: Some(section), key, control }
+}
+
+const fn upscaling(field: Field) -> Field {
+    Field { group: Group::Upscaling, ..field }
 }
 
 pub const FIELDS: &[Field] = &[
@@ -486,45 +545,45 @@ pub const FIELDS: &[Field] = &[
         ("nvidia", "DLSS"), ("none", "@choice.nothing"),
     ])),
     field("resample", Group::Quality, SR, "resample", ON_OFF),
-    field("capture_frames", Group::Recording, BOTH, "capture_frames", Control::Slider { min: 1., max: 60., step: 1. }),
-    field("record_dir", Group::Recording, BOTH, "record_dir", Control::Folder),
     field("path", Group::Advanced, FG, "path", Control::Choice(&[
         ("auto", "@choice.auto"), ("coopmat", "coopmat"), ("packed", "packed"), ("dp4a", "dp4a"),
         ("portable", "portable"), ("portable-linalg", "portable-linalg"), ("portable-xmx", "portable-xmx"),
         ("portable-xmx8", "portable-xmx8"),
     ])),
-    Field {
-        group: Group::FrameGen,
-        ..opti("fps_limit", "Framerate", "FramerateLimit", Control::Slider { min: 0., max: 360., step: 1. })
-    },
     field("nits_per_unit", Group::Advanced, FG, "nits_per_unit", Control::Slider { min: 40., max: 500., step: 10. }),
     field("auto_dumps", Group::Advanced, BOTH, "auto_dumps", ON_OFF),
-    opti("dx12", "Upscalers", "Dx12Upscaler", Control::Choice(&[
+    Field {
+        group: Group::Advanced,
+        ..opti("fps_limit", "Framerate", "FramerateLimit", Control::Slider { min: 0., max: 360., step: 1. })
+    },
+    field("capture_frames", Group::Advanced, BOTH, "capture_frames", Control::Slider { min: 1., max: 60., step: 1. }),
+    field("record_dir", Group::Advanced, BOTH, "record_dir", Control::Folder),
+    upscaling(opti("dx12", "Upscalers", "Dx12Upscaler", Control::Choice(&[
         ("auto", "@choice.auto"), APEX, ("dlss", "DLSS"), ("ffx", "FSR 3 / FSR 4"), ("fsr22", "FSR 2.2"),
         ("fsr21", "FSR 2.1"), ("xess", "XeSS"),
-    ])),
-    opti("dx11", "Upscalers", "Dx11Upscaler", Control::Choice(&[
+    ]))),
+    upscaling(opti("dx11", "Upscalers", "Dx11Upscaler", Control::Choice(&[
         ("auto", "@choice.auto"), ("fsr22", "fsr22"), ("fsr31", "fsr31"), ("xess", "xess"), ("xess_12", "xess_12"),
         ("fsr21_12", "fsr21_12"), ("fsr22_12", "fsr22_12"), ("ffx_12", "ffx_12"), ("dlss", "DLSS"),
-    ])),
-    opti("vulkan", "Upscalers", "VulkanUpscaler", Control::Choice(&[
+    ]))),
+    upscaling(opti("vulkan", "Upscalers", "VulkanUpscaler", Control::Choice(&[
         ("auto", "@choice.auto"), APEX, ("fsr21", "fsr21"), ("fsr22", "fsr22"), ("ffx", "ffx"), ("xess", "xess"),
         ("fsr21_12", "fsr21_12"), ("ffx_12", "ffx_12"), ("dlss", "DLSS"),
-    ])),
+    ]))),
     // The package ships with these off: ANR then only answers to DLSS.
     opti("fsr_input", "Inputs", "EnableFfxInputs", Control::Toggle { on: "true", off: "false" }),
-    opti("fg_input", "FrameGen", "FGInput", Control::Choice(&[
+    upscaling(opti("fg_input", "FrameGen", "FGInput", Control::Choice(&[
         ("auto", "@choice.auto"), ("nofg", "nofg"), ("dlssg", "dlssg"), ("nvngxfg", "nvngxfg"), ("fsrfg", "fsrfg"),
         ("upscaler", "upscaler"), ("fsrfg30", "fsrfg30"), ("xefg", "xefg"),
-    ])),
-    opti("fg_output", "FrameGen", "FGOutput", Control::Choice(&[
+    ]))),
+    upscaling(opti("fg_output", "FrameGen", "FGOutput", Control::Choice(&[
         ("auto", "@choice.auto"), ("nofg", "nofg"), ("fsrfg", "fsrfg"), ("xefg", "xefg"), ("dlssg", "dlssg"),
         ("flipmeter", "flipmeter"),
-    ])),
-    opti("fg_replacement", "FrameGen", "FGNvngxReplacement", Control::Choice(&[
+    ]))),
+    upscaling(opti("fg_replacement", "FrameGen", "FGNvngxReplacement", Control::Choice(&[
         ("auto", "@choice.auto"), ("None", "@choice.nothing"), APEX, ("Nukems", "Nukems"), ("Arturs", "Arturs"),
         ("FFX", "FFX"), ("Combo", "Combo"),
-    ])),
+    ]))),
     opti("depth_copy", "NvngxFG", "MakeDepthCopy", Control::Toggle { on: "true", off: "false" }),
     opti("own_dlss", "NvApi", "DisableOTA", Control::Toggle { on: "true", off: "false" }),
     opti("unreal_dx12", "Spoofing", "UEIntelAtomics", Control::Toggle { on: "true", off: "false" }),

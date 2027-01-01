@@ -1,59 +1,132 @@
-//! Language, autostart, updates and the recordings folder.
+//! The app's own settings, its news and what an error report has.
 
-use gpui::{AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement, StatefulInteractiveElement as _, Styled, prelude::FluentBuilder as _, px, div};
+use gpui::{
+    AnyElement, App, Context, Div, Entity, InteractiveElement as _, IntoElement, ParentElement,
+    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px,
+};
+use gpui_component::{Disableable as _, WindowExt as _, dialog::Dialog, text::TextView};
 use gpui_kit_assets::IconName;
 use rust_i18n::t;
 
-use gpui::Window;
-use gpui_component::{Disableable as _, WindowExt as _, text::TextView};
-use super::{Menu, material::Toggle, widgets};
+use super::{
+    Menu,
+    material::Toggle,
+    widgets::{self, Labelled as _},
+};
 use crate::{
-    config::Language,
+    config::{Config, Language},
     report,
     selfupdate::{self, SelfUpdate},
+    state::AppState,
+    theme,
     updater::Latest,
 };
 
+/// A dialog of the app around text.
+fn styled(dialog: Dialog, width: f32, title: String) -> Dialog {
+    dialog
+        .centered()
+        .close_button(false)
+        .w(px(width))
+        .p(px(24.))
+        .rounded(px(28.))
+        .bg(theme::SURFACE_STRONG)
+        .border_color(theme::BORDER_STRONG)
+        .text_size(px(13.))
+        .text_color(theme::MUTED)
+        .title(widgets::title(title).text_color(theme::TEXT))
+}
+
+fn close(cx: &App) -> impl IntoElement + use<> {
+    widgets::plate("close", true, 40., cx, |button| {
+        button.labelled(13., t!("close").into_owned()).on_click(|_, window, cx| window.close_dialog(cx))
+    })
+}
+
 impl Menu {
-    fn whats_new(window: &mut Window, cx: &mut Context<Self>) {
-        window.open_dialog(cx, |dialog, _, cx| {
-            let notes = selfupdate::notes(&rust_i18n::locale());
-            dialog.centered().w(px(720.)).bg(crate::theme::INK)
-                .title(format!("{} · ANR Companion v{}", t!("selfupdate.news"), selfupdate::VERSION))
-                .child(TextView::markdown("notes", notes))
-                .footer(widgets::plate("release-link", false, 36., cx, |button| {
-                    button.label(t!("selfupdate.notes").into_owned()).on_click(|_, _, cx| {
-                        cx.open_url(&format!("https://github.com/pendiego/anr-companion/releases/tag/v{}", selfupdate::VERSION));
-                    })
-                }))
+    /// `ask` adds the switch for error reports, out of the notes' scroll so nobody misses it.
+    fn whats_new(&self, ask: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let link = widgets::plate("release-link", false, 40., cx, |button| {
+                button.labelled(13., t!("selfupdate.notes").into_owned()).on_click(|_, _, cx| {
+                    cx.open_url(&format!(
+                        "https://github.com/pendiego/anr-companion/releases/tag/v{}",
+                        selfupdate::VERSION
+                    ));
+                })
+            });
+            styled(dialog, 500., format!("{} · {}", t!("selfupdate.news"), selfupdate::VERSION))
+                .child(TextView::markdown("notes", selfupdate::notes(&rust_i18n::locale())))
+                .footer(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(16.))
+                        .when(ask, |d| d.child(widgets::surface(16.).p(px(12.)).child(Self::reports_row(&state, cx))))
+                        .child(widgets::buttons().child(link).child(close(cx))),
+                )
         });
     }
 
+    /// The switch for error reports, beside what they are.
+    fn reports_row(state: &Entity<AppState>, cx: &mut App) -> Div {
+        let what = widgets::plate("explain-reports", false, 36., cx, |button| {
+            button
+                .labelled(13., t!("preferences.reports_what").into_owned())
+                .on_click(|_, window, cx| Self::explain_reports(window, cx))
+        });
+        widgets::setting_row(
+            t!("preferences.send_errors").into_owned(),
+            Some(t!("preferences.send_errors_help").into_owned().into()),
+            div().flex().items_center().gap(px(12.)).child(what).child(Self::reports_toggle(state, cx)),
+        )
+        .text_color(theme::TEXT)
+    }
+
+    pub(super) fn reports_toggle(state: &Entity<AppState>, cx: &App) -> Toggle {
+        let on = state.read(cx).config.send_errors;
+        let state = state.clone();
+        Toggle::new("send-errors", on, t!("preferences.send_errors").into_owned(), move |on, _, cx| {
+            state.update(cx, |state, cx| {
+                state.set_send_errors(on);
+                cx.notify();
+            })
+        })
+    }
+
     /// What a report has, where it goes, and the ones already sent.
-    pub fn explain_reports(window: &mut Window, cx: &mut gpui::App) {
+    pub fn explain_reports(window: &mut Window, cx: &mut App) {
         window.open_dialog(cx, |dialog, _, cx| {
             let sent = report::copies();
             let any = sent.is_file();
-            dialog.centered().w(px(720.)).bg(crate::theme::INK)
-                .title(t!("preferences.reports").into_owned())
+            let open = widgets::plate("sent-reports", false, 40., cx, |button| {
+                let label = if any { "preferences.reports_open" } else { "preferences.reports_none" };
+                button
+                    .labelled(13., t!(label).into_owned())
+                    .disabled(!any)
+                    .on_click(move |_, _, cx| cx.open_with_system(&sent))
+            })
+            .dim(!any);
+            styled(dialog, 600., t!("preferences.reports").into_owned())
                 .child(TextView::markdown("reports", report::explained(&rust_i18n::locale())))
-                .footer(widgets::plate("sent-reports", false, 36., cx, |button| {
-                    let label = if any { "preferences.reports_open" } else { "preferences.reports_none" };
-                    button.label(t!(label).into_owned()).disabled(!any)
-                        .on_click(move |_, _, cx| cx.open_with_system(&sent))
-                }))
+                .footer(widgets::buttons().child(open).child(close(cx)))
         });
     }
 
     pub(super) fn show_release_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let s = self.state.read(cx);
-        if s.current.is_some() { return; }
+        if s.current.is_some() {
+            return;
+        }
         if s.config.seen_version != selfupdate::VERSION {
-            self.state.update(cx, |s, _| {
-                s.config.seen_version = selfupdate::VERSION.into();
+            let seen = self.state.update(cx, |s, _| {
+                let seen = std::mem::replace(&mut s.config.seen_version, selfupdate::VERSION.into());
                 s.save_config();
+                seen
             });
-            Self::whats_new(window, cx);
+            self.whats_new(report::never_asked(&seen), window, cx);
             return;
         }
         let (tag, ready) = match &s.app_update {
@@ -65,49 +138,57 @@ impl Menu {
             return;
         }
         self.announced = Some((tag.clone(), ready));
-        let message = if ready {
-            t!("selfupdate.ready", version = tag)
+        let (title, help) = if ready {
+            (t!("selfupdate.ready", version = tag), t!("selfupdate.ready_help"))
         } else {
-            t!("selfupdate.available", version = tag)
-        }.into_owned();
+            (t!("selfupdate.available", version = tag), t!("selfupdate.available_help"))
+        };
+        let (title, help) = (title.into_owned(), help.into_owned());
         let state = self.state.clone();
         window.open_dialog(cx, move |dialog, _, cx| {
-            dialog.centered().w(px(460.)).bg(crate::theme::INK).title(t!("app.name").into_owned())
-                .child(message.clone())
-                .child(div().mt(px(16.)).flex().justify_end().gap(px(8.))
-                    .child(widgets::plate("later", false, 36., cx, |button| {
-                        button.label(t!("selfupdate.later").into_owned()).on_click(|_, window, cx| window.close_dialog(cx))
-                    }))
-                    .child(Self::update_control(&state, true, cx)))
+            let later = widgets::plate("later", false, 40., cx, |button| {
+                button
+                    .labelled(13., t!("selfupdate.later").into_owned())
+                    .on_click(|_, window, cx| window.close_dialog(cx))
+            });
+            styled(dialog, 460., title.clone())
+                .child(help.clone())
+                .footer(widgets::buttons().child(later).children(Self::update_button(&state, true, cx)))
         });
     }
 
-    fn update_control(state: &gpui::Entity<crate::state::AppState>, popup: bool, cx: &mut gpui::App) -> gpui::Div {
-        match &state.read(cx).app_update {
-            SelfUpdate::Current => div().child(selfupdate::VERSION),
-            SelfUpdate::Downloading => div().child(t!("selfupdate.downloading").into_owned()),
+    /// The next step for a newer version of the app, if there is one.
+    fn update_button(state: &Entity<AppState>, popup: bool, cx: &mut App) -> Option<AnyElement> {
+        let height = if popup { 40. } else { 36. };
+        let button = match &state.read(cx).app_update {
+            SelfUpdate::Current => return None,
+            SelfUpdate::Downloading => {
+                return Some(widgets::caption(t!("selfupdate.downloading").into_owned()).into_any_element());
+            }
             SelfUpdate::Available(release) => {
-                let label = t!("selfupdate.update", version = release.tag).into_owned();
-                let state = state.clone();
-                div().child(widgets::plate("app-update", true, 36., cx, |button| {
-                    button.label(label).on_click(move |_, window, cx| {
-                        if popup { window.close_dialog(cx); }
+                let (label, state) = (t!("selfupdate.update", version = release.tag).into_owned(), state.clone());
+                widgets::plate("app-update", true, height, cx, |button| {
+                    button.labelled(13., label).on_click(move |_, window, cx| {
+                        if popup {
+                            window.close_dialog(cx);
+                        }
                         selfupdate::start(&state, cx)
                     })
-                }))
+                })
             }
             SelfUpdate::Installed(_) => {
                 let state = state.clone();
-                div().child(widgets::plate("app-restart", true, 36., cx, |button| {
-                    button.label(t!("selfupdate.restart").into_owned()).on_click(move |_, _, cx| {
+                widgets::plate("app-restart", true, height, cx, |button| {
+                    button.labelled(13., t!("selfupdate.restart").into_owned()).on_click(move |_, _, cx| {
                         state.update(cx, |state, cx| {
                             state.restart = true;
                             cx.notify();
                         })
                     })
-                }))
+                })
             }
-        }
+        };
+        Some(button.into_any_element())
     }
 
     fn set_language(&mut self, language: Language, cx: &mut Context<Self>) {
@@ -124,161 +205,185 @@ impl Menu {
     pub(super) fn language_picker(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let language = self.state.read(cx).config.language;
         let menu = cx.entity().downgrade();
-        widgets::segmented(
-            "language",
-            &[
-                (Language::En, "English".into()),
-                (Language::PtBr, "Português".into()),
-                (Language::System, t!("preferences.system").into_owned().into()),
-            ],
-            language,
-            move |language, _, cx| {
-                let _ = menu.update(cx, |menu, cx| menu.set_language(language, cx));
-            },
-            (&self.liquid("language"), &self.scene),
-            cx,
-        )
+        let options = [
+            (Language::En, "English".into()),
+            (Language::PtBr, "Português".into()),
+            (Language::System, t!("preferences.system").into_owned().into()),
+        ];
+        let pick = move |language, _: &mut Window, cx: &mut App| {
+            let _ = menu.update(cx, |menu, cx| menu.set_language(language, cx));
+        };
+        widgets::segmented("language", &options, Some(language), true, pick, &self.liquid("language"), cx)
     }
 
-    pub(super) fn preferences_page(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let config = &self.state.read(cx).config;
-        let (autostart, auto_update) = (config.start_with_windows, config.auto_update);
-        let graphics = self.state.read(cx).card.as_ref().map(|card| format!("{} · {}", card.name, card.driver));
+    /// A switch of the app's own settings.
+    fn setting(
+        &self,
+        id: &'static str,
+        name: &str,
+        help: &str,
+        on: bool,
+        set: fn(&mut Config, bool),
+    ) -> impl IntoElement + use<> {
+        let state = self.state.clone();
+        let name = t!(name).into_owned();
+        let toggle = Toggle::new(id, on, name.clone(), move |on, _, cx| {
+            state.update(cx, |state, cx| {
+                set(&mut state.config, on);
+                state.save_config();
+                cx.notify();
+            })
+        });
+        widgets::setting_row(name, Some(t!(help).into_owned().into()), toggle)
+    }
+
+    pub(super) fn preferences_page(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let room = self.room(window);
+        let wide = room > 800.;
+        let languages_width = if room > 1000. { 300. } else { 264. };
         let languages = self.language_picker(cx);
-        let version = match &self.state.read(cx).latest {
+        let state = self.state.read(cx);
+        let config = &state.config;
+        let (autostart, auto_update, auto_update_app) =
+            (config.start_with_windows, config.auto_update, config.auto_update_app);
+        let mut about = format!("ANR Companion {}", selfupdate::VERSION);
+        if let Some(card) = &state.card {
+            about = format!("{about} · {} · driver {}", card.name, card.driver);
+        }
+        let version = match &state.latest {
             Latest::Unknown => "—".to_owned(),
             Latest::Checking => t!("preferences.checking").into_owned(),
             Latest::Ready(release) => release.tag.clone(),
             Latest::Offline => t!("preferences.offline").into_owned(),
         };
-        let auto_update_app = self.state.read(cx).config.auto_update_app;
-        let send_errors = self.state.read(cx).config.send_errors;
-        let app_update = Self::update_control(&self.state, false, cx);
-        let row = |row: gpui::Div| {
-            row.when(!self.over_game, |d| {
-                d.min_h(px(68.)).px(px(8.)).border_t_1().border_color(crate::theme::CARD_TOP)
+        let app_update = Self::update_button(&self.state, false, cx);
+        let button = |id: &'static str,
+                      icon: IconName,
+                      label: &str,
+                      cx: &mut Context<Self>,
+                      click: fn(&mut Menu, &mut Window, &mut Context<Menu>)| {
+            widgets::plate(id, false, 36., cx, |button| {
+                button
+                    .icon(icon)
+                    .labelled(13., t!(label).into_owned())
+                    .on_click(cx.listener(move |menu, _, window, cx| click(menu, window, cx)))
             })
         };
-        let card = widgets::card()
-            .flex_none()
-            .child(widgets::setting_row(t!("preferences.language").into_owned(), None, languages)
-                .when(!self.over_game, |d| d.min_h(px(68.)).px(px(8.))))
-            .child(row(widgets::setting_row(
-                t!("preferences.autostart").into_owned(),
-                Some(t!("preferences.autostart_help").into_owned().into()),
-                Toggle::new("autostart", autostart, t!("preferences.autostart").into_owned(), {
-                    let state = self.state.clone();
-                    move |on, _, cx| {
-                        state.update(cx, |state, cx| {
-                            state.config.start_with_windows = on;
-                            state.save_config();
-                            cx.notify();
-                        })
-                    }
-                }),
-            )))
-            .child(row(widgets::setting_row(
-                t!("preferences.auto_update").into_owned(),
-                Some(t!("preferences.auto_update_help").into_owned().into()),
-                Toggle::new("auto-update", auto_update, t!("preferences.auto_update").into_owned(), {
-                    let state = self.state.clone();
-                    move |on, _, cx| {
-                        state.update(cx, |state, cx| {
-                            state.config.auto_update = on;
-                            state.save_config();
-                            cx.notify();
-                        })
-                    }
-                }),
-            )))
-            .child(row(widgets::setting_row(
-                t!("preferences.auto_update_app").into_owned(),
-                Some(t!("preferences.auto_update_app_help").into_owned().into()),
-                Toggle::new("auto-update-app", auto_update_app, t!("preferences.auto_update_app").into_owned(), {
-                    let state = self.state.clone();
-                    move |on, _, cx| {
-                        state.update(cx, |state, cx| {
-                            state.config.auto_update_app = on;
-                            state.save_config();
-                            cx.notify();
-                        })
-                    }
-                }),
-            )))
-            .child(row(widgets::setting_row(
-                t!("preferences.send_errors").into_owned(),
-                Some(t!("preferences.send_errors_help").into_owned().into()),
-                div().flex().items_center().gap(px(12.))
-                    .child(widgets::plate("explain-reports", false, 36., cx, |button| {
-                        button.label(t!("preferences.reports_what").into_owned())
-                            .on_click(|_, window, cx| Self::explain_reports(window, cx))
-                    }))
-                    .child(Toggle::new("send-errors", send_errors, t!("preferences.send_errors").into_owned(), {
-                        let state = self.state.clone();
-                        move |on, _, cx| {
-                            state.update(cx, |state, cx| {
-                                state.set_send_errors(on);
-                                cx.notify();
-                            })
-                        }
-                    })),
-            )))
-            .child(row(widgets::setting_row(t!("app.name").into_owned(), None,
-                div().flex().items_center().gap(px(12.)).when(!self.over_game, |d| {
-                    d.child(widgets::plate("news", false, 36., cx, |button| {
-                        button.label(t!("selfupdate.news").into_owned())
-                            .on_click(cx.listener(|_, _, window, cx| Self::whats_new(window, cx)))
-                    }))
-                }).child(app_update))))
-            .when(!self.over_game, |card| {
-                card.child(row(widgets::setting_row(
-                    t!("preferences.bug_help").into_owned(), None,
-                    widgets::plate("report-bug", false, 36., cx, |button| {
-                        button.label(t!("preferences.bug").into_owned()).on_click(|_, _, cx| {
-                            cx.open_url("https://github.com/pendiego/anr-companion/issues/new");
-                        })
-                    }),
-                )))
-            })
-            .child(row(widgets::setting_row(t!("preferences.version").into_owned(), None, version)))
-            .when_some(graphics, |card, graphics| {
-                card.child(row(widgets::setting_row(t!("preferences.card").into_owned(), None, graphics)))
-            })
-            .child(row(widgets::setting_row(
-                t!("preferences.recordings").into_owned(),
+        let row = |name: &str, help: String, control: AnyElement| {
+            widgets::setting_row(t!(name).into_owned(), Some(help.into()), control)
+        };
+
+        let recordings = button("recordings", IconName::FolderOpen, "preferences.open", cx, |menu, _, cx| {
+            let folder = dirs::data_local_dir().unwrap_or_default().join("nr-record");
+            // The DLL creates it on the first recording.
+            let _ = std::fs::create_dir_all(&folder);
+            menu.open_path(&folder, cx);
+        });
+        let tour = button("tour", IconName::Play, "preferences.tour_go", cx, |menu, _, cx| menu.start_onboarding(cx));
+        let quit = button("quit", IconName::PowerOff, "tray.quit", cx, |menu, _, cx| {
+            menu.state.update(cx, |state, _| state.quit = true)
+        });
+        let general = widgets::card(t!("preferences.general").into_owned())
+            .child(widgets::line())
+            .child(widgets::setting_row(
+                t!("preferences.language").into_owned(),
                 None,
-                widgets::plate("recordings", false, 36., cx, |button| {
-                    button.icon(IconName::FolderOpen).label(t!("preferences.open").into_owned()).on_click(|_, _, cx| {
-                        let folder = dirs::data_local_dir().unwrap_or_default().join("nr-record");
-                        // The DLL creates it on the first recording.
-                        let _ = std::fs::create_dir_all(&folder);
-                        cx.open_with_system(&folder);
-                    })
-                }),
-            )))
+                div().w(px(languages_width)).child(languages),
+            ))
+            .child(widgets::line())
+            .child(self.setting(
+                "autostart",
+                "preferences.autostart",
+                "preferences.autostart_help",
+                autostart,
+                |config, on| config.start_with_windows = on,
+            ))
             // The tour belongs to the desktop window.
             .when(!self.over_game, |card| {
-                card.child(row(widgets::setting_row(
-                    t!("preferences.tour").into_owned(),
-                    None,
-                    widgets::plate("tour", false, 36., cx, |button| {
-                        button
-                            .icon(IconName::Play)
-                            .label(t!("preferences.tour_go").into_owned())
-                            .on_click(cx.listener(|menu, _, _, cx| menu.start_onboarding(cx)))
-                    }),
-                )))
+                let help = t!("preferences.tour_help").into_owned();
+                card.child(widgets::line()).child(row("preferences.tour", help, tour.into_any_element()))
+            })
+            .child(widgets::line())
+            .child(row(
+                "preferences.recordings",
+                t!("preferences.recordings_help").into_owned(),
+                recordings.into_any_element(),
+            ))
+            // The tray has it too, but not every desktop has a tray.
+            .when(!self.over_game, |card| {
+                let help = t!("preferences.quit_help").into_owned();
+                card.child(widgets::line()).child(row("preferences.quit", help, quit.into_any_element()))
             });
-        gpui::div()
-            .id("preferences-page")
-            .flex_1()
+
+        let updates = widgets::card(t!("preferences.updates").into_owned())
+            .child(widgets::line())
+            .child(self.setting(
+                "auto-update",
+                "preferences.auto_update",
+                "preferences.auto_update_help",
+                auto_update,
+                |config, on| config.auto_update = on,
+            ))
+            .child(widgets::line())
+            .child(self.setting(
+                "auto-update-app",
+                "preferences.auto_update_app",
+                "preferences.auto_update_app_help",
+                auto_update_app,
+                |config, on| config.auto_update_app = on,
+            ))
+            .when_some(app_update, |card, update| {
+                let name = t!("preferences.new_version").into_owned();
+                card.child(widgets::line()).child(widgets::setting_row(name, None, update))
+            })
+            .child(widgets::line())
+            .child(widgets::setting_row(t!("preferences.version").into_owned(), None, widgets::caption(version)));
+
+        let what = button("explain-reports", IconName::Eye, "preferences.reports_see", cx, |_, window, cx| {
+            Self::explain_reports(window, cx)
+        });
+        let privacy = widgets::card(t!("preferences.privacy").into_owned())
+            .child(widgets::line())
+            .child(row(
+                "preferences.send_errors",
+                t!("preferences.send_errors_short").into_owned(),
+                Self::reports_toggle(&self.state, cx).into_any_element(),
+            ))
+            .child(widgets::line())
+            .child(row(
+                "preferences.reports_what",
+                t!("preferences.reports_what_help").into_owned(),
+                what.into_any_element(),
+            ));
+
+        let news = button("news", IconName::Sparkles, "preferences.read", cx, |menu, window, cx| {
+            menu.whats_new(false, window, cx)
+        });
+        let bug = button("report-bug", IconName::Bug, "preferences.bug", cx, |_, _, cx| {
+            cx.open_url("https://github.com/pendiego/anr-companion/issues/new")
+        });
+        let version = t!("preferences.this_version", version = selfupdate::VERSION).into_owned();
+        let about_card = widgets::card(t!("preferences.about").into_owned())
+            .child(widgets::line())
+            .child(row("selfupdate.news", version, news.into_any_element()))
+            .child(widgets::line())
+            .child(row("preferences.bug_help", t!("preferences.bug_where").into_owned(), bug.into_any_element()));
+
+        let column = |cards: [Div; 2]| div().flex().flex_col().gap(px(12.)).children(cards);
+        let (left, right) = (column([general, updates]), column([privacy, about_card]));
+        let columns = div().flex_none().flex().gap(px(if wide { 16. } else { 12. }));
+        let columns = if wide {
+            columns.items_start().child(left.flex_1().min_w_0()).child(right.flex_1().min_w_0())
+        } else {
+            columns.flex_col().child(left).child(right)
+        };
+        div()
+            .size_full()
             .min_w_0()
-            .min_h_0()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(16.))
-            .child(widgets::title(t!("preferences.title").into_owned()))
-            .child(card)
+            .gap(px(14.))
+            .child(widgets::page_title(t!("preferences.title").into_owned(), about))
+            .child(div().id("preferences-page").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().child(columns))
     }
 }

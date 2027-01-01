@@ -4,15 +4,15 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 
 use gpui::{
-    AnyElement, App, Background, Bounds, BoxShadow, Corners, Div, ElementId, Entity, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement, PathBuilder, Pixels, Point, RenderImage, RenderOnce, SharedString, StatefulInteractiveElement as _,
-    SpringConfig, SpringState, Styled, Window, canvas, div, linear_color_stop, linear_gradient, point,
-    prelude::FluentBuilder as _, px, size,
+    AnyElement, App, Background, Bounds, BoxShadow, Corners, ElementId, Entity, Hsla, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement, PathBuilder, Pixels, Point, RenderImage, RenderOnce, SharedString,
+    SpringConfig, SpringState, StatefulInteractiveElement as _, Styled, StyledImage as _, Window, canvas, div,
+    linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, px, size,
 };
 use gpui_base::{Slider as BaseSlider, SliderIndicator, SliderThumb, SliderTrack, Switch as BaseSwitch};
 use gpui_component::slider::SliderState;
@@ -23,14 +23,7 @@ use crate::{
 };
 
 /// Panels: a curved edge that refracts, dark and almost colourless in the middle where the text is.
-pub const PANEL: Look = Look { band: 20., bend: 76., tint: 0.64, rim: 0.40, lift: 0., color: 0.35 };
-/// The rail is narrow: a tighter curve leaves the icons on flat glass.
-pub const RAIL: Look = Look { band: 13., bend: 40., ..PANEL };
-/// The drop behind the selected item.
-pub const DROP: Look = Look { band: 10., bend: 24., tint: 0.54, rim: 0.30, lift: 0.07, color: 0.5 };
-/// The desktop window itself: flat, only darkened.
-pub const WINDOW: Look = Look { band: 0., bend: 0., tint: 0.50, rim: 0.50, lift: 0., color: 0.35 };
-
+pub const PANEL: Look = Look { band: 20., bend: 76., tint: 0.64, rim: 0.40, color: 0.35 };
 fn now(cx: &App) -> Instant {
     cx.background_executor().now()
 }
@@ -134,9 +127,8 @@ impl Scene {
         let mut data = self.0.borrow_mut();
         let data = &mut *data;
         let Some(backdrop) = &data.backdrop else {
-            // Nothing captured: plain translucent glass.
-            let fill = if look.lift > 0. { theme::SELECTED } else { theme::PANEL };
-            window.paint_quad(gpui::fill(bounds, fill).corner_radii(Corners::all(px(radius))));
+            // Nothing captured: plain dark glass.
+            window.paint_quad(gpui::fill(bounds, theme::SURFACE_STRONG).corner_radii(Corners::all(px(radius))));
             return;
         };
         let [w, h] = [shape.size.width.as_f32(), shape.size.height.as_f32()];
@@ -178,8 +170,7 @@ impl Scene {
         let grid = |region: &[f32; 4], scale: f32| {
             let cells = [2, 3].map(|i| (region[i] * scale).ceil().max(1.) as usize);
             let cell = [region[2] / cells[0] as f32, region[3] / cells[1] as f32];
-            let padded =
-                [region[0] - cell[0], region[1] - cell[1], region[2] + 2. * cell[0], region[3] + 2. * cell[1]];
+            let padded = [region[0] - cell[0], region[1] - cell[1], region[2] + 2. * cell[0], region[3] + 2. * cell[1]];
             (padded, [cells[0] + 2, cells[1] + 2])
         };
         let piece = data.pieces.entry(slot).or_insert_with(|| Piece {
@@ -240,27 +231,16 @@ pub fn rim(bounds: Bounds<Pixels>, radius: f32, strength: f32, window: &mut Wind
         path.line_to(point(x0, y0 + r));
         path.arc_to(radii, px(0.), false, true, point(x0 + r, y0));
         path.close();
-        let fill = linear_gradient(
-            angle,
-            linear_color_stop(white(alpha * 0.16), from),
-            linear_color_stop(white(alpha), 1.),
-        );
+        let fill =
+            linear_gradient(angle, linear_color_stop(white(alpha * 0.16), from), linear_color_stop(white(alpha), 1.));
         Some((path.build().ok()?, fill))
     };
-    for (path, fill) in [
-        stroke(LIGHT, 0.85 * strength, 0.45),
-        stroke((LIGHT + 180.) % 360., 0.40 * strength, 0.6),
-    ]
-    .into_iter()
-    .flatten()
+    for (path, fill) in [stroke(LIGHT, 0.85 * strength, 0.45), stroke((LIGHT + 180.) % 360., 0.40 * strength, 0.6)]
+        .into_iter()
+        .flatten()
     {
         window.paint_path(path, fill);
     }
-}
-
-/// A rim for small things that do not refract.
-pub fn static_rim(radius: f32, strength: f32) -> impl IntoElement {
-    canvas(|_, _, _| (), move |bounds, _, window, _| rim(bounds, radius, strength, window)).absolute().inset_0()
 }
 
 /// A glass panel's body, painted behind its content. `open` runs from 0 to 1 and may overshoot: it inflates.
@@ -278,6 +258,10 @@ pub fn pane(slot: &'static str, scene: &Scene, radius: f32, look: Look, open: f3
                     &[shadow(24., 64., -8., black(0.42)), shadow(3., 10., 0., black(0.28))],
                 );
                 scene.paint(slot, bounds, shape, radius, look, window);
+                // Lit from above.
+                let sheen =
+                    linear_gradient(180., linear_color_stop(white(0.10), 0.), linear_color_stop(white(0.), 0.35));
+                window.paint_quad(gpui::fill(bounds, sheen).corner_radii(Corners::all(px(radius))));
                 rim(bounds, radius, 1., window);
             },
         )
@@ -285,12 +269,29 @@ pub fn pane(slot: &'static str, scene: &Scene, radius: f32, look: Look, open: f3
     )
 }
 
-/// The desktop window's own background.
-pub fn window_glass(scene: &Scene) -> impl IntoElement + use<> {
-    let scene = scene.clone();
-    canvas(|_, _, _| (), move |bounds, _, window, _| scene.paint("window", bounds, bounds, 0., WINDOW, window))
-        .absolute()
-        .inset_0()
+/// Light falling across a dark wall: the desktop window's own background.
+pub fn studio() -> impl IntoElement {
+    /// (where, red, green, blue)
+    const STOPS: [(f32, [f32; 3]); 4] =
+        [(0., [76., 77., 81.]), (0.3, [45., 46., 50.]), (0.7, [29., 30., 33.]), (1., [42., 43., 47.])];
+    static WALL: LazyLock<Arc<RenderImage>> = LazyLock::new(|| {
+        const SIZE: [usize; 2] = [240, 160];
+        let mut pixels = Vec::with_capacity(SIZE[0] * SIZE[1] * 4);
+        for y in 0..SIZE[1] {
+            for x in 0..SIZE[0] {
+                let at = 0.6 * x as f32 / SIZE[0] as f32 + 0.8 * y as f32 / SIZE[1] as f32 - 0.15;
+                let next = STOPS.iter().position(|stop| stop.0 > at).unwrap_or(STOPS.len() - 1).max(1);
+                let ((from, a), (to, b)) = (STOPS[next - 1], STOPS[next]);
+                let part = ((at - from) / (to - from)).clamp(0., 1.);
+                let [r, g, b] = [0, 1, 2].map(|i| (a[i] + (b[i] - a[i]) * part).round() as u8);
+                pixels.extend([b, g, r, 255]);
+            }
+        }
+        image(pixels, SIZE)
+    });
+    // The outermost pixels blend with nothing: they stay out of sight.
+    let wall = gpui::img(WALL.clone()).size_full().object_fit(gpui::ObjectFit::Fill);
+    div().absolute().inset_0().overflow_hidden().child(div().absolute().inset(px(-16.)).child(wall))
 }
 
 #[derive(Default)]
@@ -312,9 +313,9 @@ impl Liquid {
         canvas(move |bounds, _, _| state.borrow_mut().target = Some(bounds), |_, _, _, _| ()).absolute().inset_0()
     }
 
-    /// The first child of the container that holds the items.
-    pub fn body(&self, slot: &'static str, scene: &Scene, radius: f32) -> impl IntoElement + use<> {
-        let (state, scene) = (self.0.clone(), scene.clone());
+    /// The first child of the container that holds the items. `bright` is white, for dark text on it.
+    pub fn body(&self, radius: f32, bright: bool) -> impl IntoElement + use<> {
+        let state = self.0.clone();
         let reset = self.0.clone();
         canvas(
             // The marks run after this one and before any painting.
@@ -343,9 +344,13 @@ impl Liquid {
                     container.origin + point(px(at[0]), px(at[1])),
                     container.origin + point(px(at[2]), px(at[3])),
                 );
-                window.paint_drop_shadows(bounds, Corners::all(px(radius)), &[shadow(3., 10., -1., black(0.35))]);
-                scene.paint(slot, bounds, bounds, radius, DROP, window);
-                rim(bounds, radius, 0.7, window);
+                let corners = Corners::all(px(radius));
+                if bright {
+                    window.paint_drop_shadows(bounds, corners, &[shadow(2., 6., -1., black(0.35))]);
+                    window.paint_quad(gpui::fill(bounds, theme::bright()).corner_radii(corners));
+                } else {
+                    window.paint_quad(gpui::fill(bounds, theme::LINE).corner_radii(corners));
+                }
             },
         )
         .absolute()
@@ -366,15 +371,22 @@ struct PlateState {
 pub struct Plate {
     id: ElementId,
     radius: f32,
-    /// The one main action: milky glass with dark text.
+    /// The one main action: white glass with dark text.
     bright: bool,
+    /// Dark under the glass, to read on a picture.
+    well: bool,
     dim: bool,
     child: AnyElement,
 }
 
 impl Plate {
     pub fn new(id: impl Into<ElementId>, radius: f32, bright: bool, child: impl IntoElement) -> Plate {
-        Plate { id: id.into(), radius, bright, dim: false, child: child.into_any_element() }
+        Plate { id: id.into(), radius, bright, well: false, dim: false, child: child.into_any_element() }
+    }
+
+    pub fn well(mut self) -> Plate {
+        self.well = true;
+        self
     }
 
     /// Not available right now.
@@ -386,7 +398,7 @@ impl Plate {
 
 impl RenderOnce for Plate {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Plate { id, radius, bright, dim, child } = self;
+        let Plate { id, radius, bright, well, dim, child } = self;
         let state = window.use_keyed_state((id.clone(), "state"), cx, |_, _| Rc::<RefCell<PlateState>>::default());
         let state = state.read(cx).clone();
         let change = |change: fn(&mut PlateState, bool)| {
@@ -427,21 +439,21 @@ impl RenderOnce for Plate {
                         let radius = radius + 1.6 * swell;
                         let corners = Corners::all(px(radius));
                         let lit = swell.clamp(0., 1.);
-                        window.paint_drop_shadows(bounds, corners, &[shadow(3. + 2. * lit, 10., -3., black(0.36))]);
-                        let (top, bottom) = if bright { (0.94, 0.76) } else { (0.17 + 0.07 * lit, 0.06 + 0.06 * lit) };
-                        let sheen = linear_gradient(
-                            180.,
-                            linear_color_stop(white(top), 0.),
-                            linear_color_stop(white(bottom), 1.),
-                        );
-                        window.paint_quad(gpui::fill(bounds, sheen).corner_radii(corners));
-                        // Light gathers along the bottom, as in a thick lens.
-                        let mut inner = vec![shadow(-4., 8., 0., white(0.10 + 0.08 * lit)).inset()];
-                        if pressed {
-                            inner = vec![shadow(2., 6., 0., black(0.45)).inset()];
+                        if bright {
+                            window.paint_drop_shadows(bounds, corners, &[shadow(2. + 2. * lit, 10., -3., black(0.40))]);
+                            window.paint_quad(gpui::fill(bounds, theme::bright()).corner_radii(corners));
+                        } else {
+                            if well {
+                                window.paint_quad(gpui::fill(bounds, theme::WELL).corner_radii(corners));
+                            }
+                            let glass = gpui::fill(bounds, white(if well { 0.02 } else { 0.09 } + 0.08 * lit))
+                                .border_widths(px(1.))
+                                .border_color(white(0.30 + 0.20 * lit));
+                            window.paint_quad(glass.corner_radii(corners));
                         }
-                        window.paint_inset_shadows(bounds, corners, &inner);
-                        rim(bounds, radius, 0.6 + 0.3 * lit, window);
+                        if pressed {
+                            window.paint_inset_shadows(bounds, corners, &[shadow(2., 6., 0., black(0.45)).inset()]);
+                        }
                     },
                 )
                 .absolute()
@@ -451,42 +463,24 @@ impl RenderOnce for Plate {
     }
 }
 
-/// A drop of milky glass that swells and turns clear (`lens` 0 to 1) while it moves.
-fn paint_knob(center: Point<Pixels>, diameter: f32, lit: f32, lens: f32, window: &mut Window) {
+/// A round drop that swells and turns clear (`lens` 0 to 1) while it moves.
+fn paint_knob(center: Point<Pixels>, diameter: f32, color: Hsla, lens: f32, window: &mut Window) {
     let lens = lens.clamp(0., 1.);
-    let bounds = Bounds::centered_at(center, size(px(diameter + 13. * lens), px(diameter + 5. * lens)));
-    let radius = bounds.size.height.as_f32() / 2.;
-    let corners = Corners::all(px(radius));
-    window.paint_drop_shadows(bounds, corners, &[shadow(2., 6., 0., black(0.42))]);
-    let milk = (0.70 + 0.28 * lit) * (1. - 0.72 * lens);
-    let body = linear_gradient(180., linear_color_stop(white(milk), 0.), linear_color_stop(white(milk * 0.84), 1.));
-    window.paint_quad(gpui::fill(bounds, body).corner_radii(corners));
-    window.paint_inset_shadows(bounds, corners, &[shadow(-3., 6., 0., white(0.35 * lens)).inset()]);
-    rim(bounds, radius, 0.6 + 0.6 * lens, window);
-}
-
-/// A groove cut into the surface.
-fn groove(alpha: f32) -> Vec<BoxShadow> {
-    vec![
-        shadow(1.5, 3., 0., black(alpha)).inset(),
-        BoxShadow { offset: point(px(0.), px(-1.)), ..shadow(0., 0., 0., white(0.10)) }.inset(),
-    ]
-}
-
-/// A recessed screen, for the chart.
-pub fn well() -> Div {
-    div().bg(black(0.30)).rounded(px(12.)).shadow(groove(0.55))
+    let bounds = Bounds::centered_at(center, size(px(diameter + 10. * lens), px(diameter + 3. * lens)));
+    let corners = Corners::all(bounds.size.height / 2.);
+    window.paint_drop_shadows(bounds, corners, &[shadow(1., 4., 0., black(0.35))]);
+    window.paint_quad(gpui::fill(bounds, color.opacity(1. - 0.35 * lens)).corner_radii(corners));
 }
 
 type OnToggle = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
-/// An on/off switch: a drop of glass in a groove that lights up.
+/// An on/off switch: a drop in a groove that turns white, or black where the glass around it is white.
 #[derive(IntoElement)]
 pub struct Toggle {
     id: ElementId,
     on: bool,
     name: SharedString,
-    show_name: bool,
+    on_white: bool,
     on_change: OnToggle,
 }
 
@@ -497,18 +491,19 @@ impl Toggle {
         name: impl Into<SharedString>,
         on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
     ) -> Toggle {
-        Toggle { id: id.into(), on, name: name.into(), show_name: false, on_change: Rc::new(on_change) }
+        Toggle { id: id.into(), on, name: name.into(), on_white: false, on_change: Rc::new(on_change) }
     }
 
-    /// Also writes the name beside the switch.
-    pub fn labelled(mut self) -> Toggle {
-        self.show_name = true;
+    /// Lies on something bright while it is on.
+    pub fn on_white(mut self) -> Toggle {
+        self.on_white = true;
         self
     }
 }
 
-const TRACK: [f32; 2] = [50., 28.];
-const KNOB: f32 = 22.;
+const TRACK: [f32; 2] = [46., 26.];
+const KNOB: f32 = 20.;
+const THUMB: f32 = 18.;
 
 impl RenderOnce for Toggle {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -517,7 +512,7 @@ impl RenderOnce for Toggle {
             Rc::new(RefCell::new(Motion::at_rest(if on { 1. } else { 0. })))
         });
         let motion = motion.read(cx).clone();
-        let on_change = self.on_change;
+        let (on_change, on_white) = (self.on_change, self.on_white);
         BaseSwitch::new(self.id)
             .checked(on)
             .accessibility_label(self.name.clone())
@@ -525,8 +520,8 @@ impl RenderOnce for Toggle {
             .flex()
             .items_center()
             .gap(px(10.))
-            .rounded(px(14.))
-            .focus_visible(|s| s.shadow(vec![shadow(0., 0., 2., white(0.95))]))
+            .rounded(px(13.))
+            .focus_visible(|s| s.shadow(vec![shadow(0., 0., 3., white(0.95))]))
             .child(
                 canvas(
                     |_, _, _| (),
@@ -534,24 +529,26 @@ impl RenderOnce for Toggle {
                         let at = motion.borrow_mut().to(if on { 1. } else { 0. }, 0.34, 0.80, window, cx);
                         let lit = at.clamp(0., 1.);
                         let corners = Corners::all(bounds.size.height / 2.);
-                        window.paint_quad(gpui::fill(bounds, black(0.34)).corner_radii(corners));
-                        window.paint_quad(gpui::fill(bounds, white(0.46 * lit)).corner_radii(corners));
-                        window.paint_inset_shadows(bounds, corners, &groove(0.5 - 0.2 * lit));
-                        let margin = (TRACK[1] - KNOB) / 2. + KNOB / 2.;
-                        let center = bounds.origin
-                            + point(px(margin + at * (TRACK[0] - 2. * margin)), bounds.size.height / 2.);
-                        paint_knob(center, KNOB, lit, 4. * lit * (1. - lit), window);
+                        let (track, knob) =
+                            if on_white { (theme::INK, theme::TEXT) } else { (theme::TEXT, theme::INK) };
+                        window.paint_quad(gpui::fill(bounds, white(0.15 * (1. - lit))).corner_radii(corners));
+                        window.paint_quad(gpui::fill(bounds, Hsla::from(track).opacity(lit)).corner_radii(corners));
+                        let margin = TRACK[1] / 2.;
+                        let center =
+                            bounds.origin + point(px(margin + at * (TRACK[0] - 2. * margin)), bounds.size.height / 2.);
+                        // White while off, and whatever shows on the lit track after that.
+                        let knob = Hsla::from(if lit > 0.5 { knob } else { theme::TEXT });
+                        paint_knob(center, KNOB, knob, 4. * lit * (1. - lit), window);
                     },
                 )
                 .flex_none()
                 .w(px(TRACK[0]))
                 .h(px(TRACK[1])),
             )
-            .when(self.show_name, |this| this.child(self.name))
     }
 }
 
-/// A slider: a groove, a lit fill and a drop that turns into a clear lens while held.
+/// A slider: a dark groove, a white fill and a drop that swells while held.
 #[derive(IntoElement)]
 pub struct Knob {
     state: Entity<SliderState>,
@@ -571,8 +568,7 @@ impl RenderOnce for Knob {
         let focus = window.use_keyed_state(("knob-focus", id), cx, |_, cx| cx.focus_handle()).read(cx).clone();
         let focused = focus.is_focused(window) && window.last_input_was_keyboard();
         let held = window.use_keyed_state(("knob-held", id), cx, |_, _| false);
-        let motion =
-            window.use_keyed_state(("knob-motion", id), cx, |_, _| Rc::new(RefCell::new(Motion::default())));
+        let motion = window.use_keyed_state(("knob-motion", id), cx, |_, _| Rc::new(RefCell::new(Motion::default())));
         let motion = motion.read(cx).clone();
         let is_held = *held.read(cx);
         let hold = |value: bool| {
@@ -598,30 +594,17 @@ impl RenderOnce for Knob {
                     SliderIndicator::new(&self.state)
                         .relative()
                         .w_full()
-                        .h(px(6.))
+                        .h(px(4.))
                         .rounded_full()
-                        .bg(black(0.42))
-                        .shadow(groove(0.6))
-                        .child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .h_full()
-                                .w(gpui::relative(at))
-                                .rounded_full()
-                                .bg(linear_gradient(
-                                    180.,
-                                    linear_color_stop(white(1.), 0.),
-                                    linear_color_stop(white(0.72), 1.),
-                                )),
-                        )
+                        .bg(theme::INK)
+                        .child(div().absolute().left_0().h_full().w(gpui::relative(at)).rounded_full().bg(theme::TEXT))
                         .child(
                             SliderThumb::new(&self.state)
                                 .absolute()
-                                .top(px(3. - KNOB / 2.))
+                                .top(px(2. - THUMB / 2.))
                                 .left(gpui::relative(at))
-                                .ml(px(-KNOB / 2.))
-                                .size(px(KNOB))
+                                .ml(px(-THUMB / 2.))
+                                .size(px(THUMB))
                                 .rounded_full()
                                 .when(focused, |this| this.shadow(vec![shadow(0., 0., 3., white(0.95))]))
                                 // The base thumb keeps the press to itself for the drag: listen before it.
@@ -634,7 +617,7 @@ impl RenderOnce for Knob {
                                         move |bounds, _, window, cx| {
                                             let goal = if is_held { 1. } else { 0. };
                                             let lens = motion.borrow_mut().to(goal, 0.28, 0.75, window, cx);
-                                            paint_knob(bounds.center(), KNOB, 1., lens, window);
+                                            paint_knob(bounds.center(), THUMB, white(1.), lens, window);
                                         },
                                     )
                                     .size_full(),

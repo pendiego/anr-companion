@@ -1,12 +1,15 @@
 //! The menu: one view, floating over the game or in a desktop window.
 
+mod add;
 pub mod games;
 pub mod hud;
 mod install;
+pub mod library;
 pub mod material;
 mod onboarding;
 mod overlay;
 mod preferences;
+mod quick;
 mod shortcuts;
 pub mod widgets;
 
@@ -15,21 +18,23 @@ pub use overlay::sample as overlay_sample;
 use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{
-    App, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement,
-    Render, StatefulInteractiveElement as _, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement, PathBuilder, Pixels, Render, RenderImage, Rgba, StatefulInteractiveElement as _, Styled,
+    Subscription, Window, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    Icon, TitleBar, VirtualListScrollHandle, WindowExt as _,
+    TitleBar, VirtualListScrollHandle, WindowExt as _,
     input::{InputEvent, InputState},
-    notification::Notification,
     slider::SliderState,
 };
 use gpui_kit_assets::IconName;
 use rust_i18n::t;
 
+pub use self::{games::Tab, library::Filter};
 use self::{
     material::{Liquid, Motion, Scene},
     onboarding::Onboarding,
+    widgets::Labelled as _,
 };
 use crate::{
     game::{InstallKind, Layout},
@@ -56,18 +61,29 @@ const PAGES: [(Page, IconName, &str); 4] = [
     (Page::Preferences, IconName::Settings, "nav.preferences"),
 ];
 
+/// Space around a page.
+const MARGIN: f32 = 24.;
+/// The biggest the whole menu gets over a game.
+const OVER_GAME: [f32; 2] = [1120., 760.];
+
 pub struct Menu {
     state: Entity<AppState>,
     /// Floating over the game, not in a desktop window.
     pub over_game: bool,
+    /// Over the game, only the panel with what one changes while playing.
+    quick: bool,
     pub page: Page,
+    /// The game whose page is open; none is the library.
     pub selected: Option<String>,
+    tab: Tab,
+    filter: Filter,
     search: Entity<InputState>,
+    /// The covers on show, by file. None while it is read, or when it cannot be.
+    pictures: HashMap<PathBuf, Option<Arc<RenderImage>>>,
     list_scroll: VirtualListScrollHandle,
     list_focus: FocusHandle,
-    show_others: bool,
-    open_advanced: bool,
-    open_opti: bool,
+    /// The card the arrow keys are on.
+    cursor: usize,
     /// Current `.ini` values of the selected game, by field id.
     values: HashMap<&'static str, Option<String>>,
     /// Where they are. Finding it can walk folders, so it is not done while drawing.
@@ -76,21 +92,25 @@ pub struct Menu {
     /// Sliders of the overlay page.
     hud_sliders: Option<[(Entity<SliderState>, Subscription); 2]>,
     capturing: Option<Action>,
-    shortcut_error: Option<(Action, String)>,
     /// The selected game's install when `values` was read.
     seen: Option<(InstallKind, Option<String>)>,
-    /// What the glass looks through: the game, or its artwork on the desktop.
+    /// The game behind the menu. Empty on the desktop.
     scene: Scene,
     liquids: HashMap<&'static str, Liquid>,
-    /// Rail and panel, 0 hidden to 1 in place.
-    open: Rc<RefCell<[Motion; 2]>>,
+    /// 0 hidden to 1 in place.
+    open: Rc<RefCell<Motion>>,
     /// The glass has something to show, so it can appear.
     ready: bool,
     closing: bool,
+    /// What just happened, and whether it went wrong. It goes away by itself.
+    note: Option<(String, bool)>,
+    notes: usize,
     /// The tour, in place of the pages.
     onboarding: Option<Onboarding>,
     announced: Option<(String, bool)>,
     focus: FocusHandle,
+    /// What had the keyboard is gone with its page.
+    refocus: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -98,8 +118,9 @@ impl Menu {
     pub fn new(state: Entity<AppState>, over_game: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("games.search").into_owned()));
         let subscriptions = vec![
-            cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+            cx.subscribe(&search, |menu, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
+                    menu.cursor = 0;
                     cx.notify();
                 }
             }),
@@ -116,34 +137,43 @@ impl Menu {
         ];
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let onboarding = (!over_game && !state.read(cx).config.onboarded).then(Onboarding::new);
+        let known = state.read(cx);
+        let onboarding = (!over_game && !known.config.onboarded).then(Onboarding::new);
+        // Over a game the menu is about that game.
+        let playing = known.current.as_ref().map(|current| current.0.clone()).filter(|_| over_game);
+        let running = known.games.iter().find(|game| over_game && known.running.contains(&game.id));
+        let selected = playing.clone().or_else(|| running.map(|game| game.id.clone()));
         let mut menu = Menu {
-            state,
             over_game,
+            quick: playing.is_some(),
             page: Page::Games,
-            selected: None,
+            selected,
+            tab: Tab::default(),
+            filter: Filter::default(),
             search,
+            pictures: HashMap::new(),
             list_scroll: VirtualListScrollHandle::new(),
             list_focus: cx.focus_handle().tab_index(0).tab_stop(true),
-            show_others: false,
-            open_advanced: false,
-            open_opti: false,
+            cursor: 0,
             values: HashMap::new(),
             layout: Layout::default(),
             sliders: HashMap::new(),
             hud_sliders: None,
             capturing: None,
-            shortcut_error: None,
             seen: None,
             scene: Scene::default(),
             liquids: HashMap::new(),
             open: Rc::default(),
             ready: !over_game && onboarding.is_none(),
             closing: false,
+            note: None,
+            notes: 0,
             onboarding,
             announced: None,
             focus,
+            refocus: false,
             _subscriptions: subscriptions,
+            state,
         };
         if over_game {
             // The game's first frame takes a moment. Without one, open anyway.
@@ -155,8 +185,6 @@ impl Menu {
                 });
             })
             .detach();
-        } else {
-            menu.scene.set(Arc::new(Backdrop::studio()));
         }
         menu.follow(window, cx);
         menu
@@ -207,21 +235,8 @@ impl Menu {
         }
     }
 
-    /// Picks a game when none is selected and shows queued errors.
+    /// Keeps up with the state, and shows what it has to say.
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected.is_none() {
-            let state = self.state.read(cx);
-            let first = state
-                .current
-                .as_ref()
-                .map(|c| c.0.clone())
-                .or_else(|| state.games.iter().find(|g| state.running.contains(&g.id)).map(|g| g.id.clone()))
-                .or_else(|| state.games.iter().find(|g| g.kind != InstallKind::None).map(|g| g.id.clone()))
-                .or_else(|| state.games.iter().find(|g| g.has_dlss).map(|g| g.id.clone()));
-            if let Some(id) = first {
-                self.select(id, cx);
-            }
-        }
         // Installed, updated or removed: its files are others now.
         if self.install(cx) != self.seen {
             self.reload(cx);
@@ -229,20 +244,48 @@ impl Menu {
         if self.over_game && self.state.read(cx).dismiss_menu {
             self.dismiss(window, cx);
         }
-        if !self.state.read(cx).notices.is_empty() {
-            let notices = self.state.update(cx, |state, _| std::mem::take(&mut state.notices));
-            // Pushed after this update: the window's root may still be under construction.
-            window.defer(cx, move |window, cx| {
-                for notice in notices {
-                    window.push_notification(Notification::error(notice), cx);
+        let state = self.state.read(cx);
+        if !state.notices.is_empty() || state.done.is_some() {
+            let (notices, done) =
+                self.state.update(cx, |state, _| (std::mem::take(&mut state.notices), state.done.take()));
+            // What went wrong matters more.
+            if notices.is_empty() {
+                self.tell(done.unwrap_or_default(), false, cx);
+            } else {
+                self.tell(notices.join("\n"), true, cx);
+            }
+        }
+    }
+
+    /// Says something at the bottom of the window for a while.
+    fn tell(&mut self, text: String, wrong: bool, cx: &mut Context<Self>) {
+        self.note = Some((text, wrong));
+        self.notes += 1;
+        let (this, time) = (self.notes, Duration::from_secs(if wrong { 12 } else { 4 }));
+        cx.spawn(async move |menu, cx| {
+            cx.background_executor().timer(time).await;
+            let _ = menu.update(cx, |menu, cx| {
+                if menu.notes == this {
+                    menu.note = None;
+                    cx.notify();
                 }
             });
-        }
+        })
+        .detach();
+        cx.notify();
     }
 
     pub fn select(&mut self, id: String, cx: &mut Context<Self>) {
         self.selected = Some(id);
-        self.sliders.clear();
+        self.tab = Tab::default();
+        self.refocus = true;
+        self.reload(cx);
+    }
+
+    /// Back to the library.
+    fn leave_game(&mut self, cx: &mut Context<Self>) {
+        self.selected = None;
+        self.refocus = true;
         self.reload(cx);
     }
 
@@ -264,61 +307,28 @@ impl Menu {
         cx.notify();
     }
 
-    pub fn expand_all(&mut self, cx: &mut Context<Self>) {
-        (self.open_advanced, self.open_opti) = (true, true);
+    pub fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.tab = tab;
+        cx.notify();
+    }
+
+    /// From the panel over the game to the whole menu.
+    pub fn show_everything(&mut self, cx: &mut Context<Self>) {
+        (self.quick, self.refocus) = (false, true);
         cx.notify();
     }
 
     pub fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        // Its own name is the way back to the library.
+        if page == Page::Games && self.page == Page::Games {
+            self.leave_game(cx);
+        }
         self.page = page;
         self.stop_capture(cx);
         if page == Page::Preferences && matches!(self.state.read(cx).latest, Latest::Unknown | Latest::Offline) {
             updater::check(&self.state, cx);
         }
         cx.notify();
-    }
-
-    fn add_game(&mut self, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: None,
-        });
-        cx.spawn(async move |menu, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else { return };
-            let Some(root) = paths.into_iter().next() else { return };
-            let _ = menu.update(cx, |menu, cx| {
-                let id = menu.state.update(cx, |state, cx| {
-                    cx.notify();
-                    state.add_game(root)
-                });
-                if let Some(id) = id {
-                    menu.select(id, cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// Opens a folder picker and hands the choice to `then`.
-    fn pick_folder(
-        &mut self,
-        then: impl FnOnce(&mut Self, PathBuf, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: None,
-        });
-        cx.spawn(async move |menu, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            let _ = menu.update(cx, |menu, cx| then(menu, path, cx));
-        })
-        .detach();
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -331,157 +341,233 @@ impl Menu {
             self.capture(&event.keystroke, cx);
             cx.stop_propagation();
         } else if event.keystroke.key == "escape" && !window.has_active_dialog(cx) {
-            self.dismiss(window, cx);
+            if !self.over_game && self.page == Page::Games && self.selected.is_some() {
+                self.leave_game(cx);
+            } else {
+                self.dismiss(window, cx);
+            }
+        } else if matches!(event.keystroke.key.as_str(), "up" | "down" | "left" | "right")
+            && !self.quick
+            && self.page == Page::Games
+            && self.selected.is_none()
+        {
+            // From anywhere on the page, the arrows go to the covers.
+            self.list_focus.focus(window, cx);
+            cx.notify();
         }
     }
 
-    fn rail(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let liquid = self.liquid("rail");
-        let desktop = !self.over_game;
-        div()
+    fn nav(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let liquid = self.liquid("nav");
+        widgets::surface(24.)
+            .bg(gpui::rgba(0x1E1F2299))
+            .border_color(theme::BORDER_STRONG)
             .relative()
             .flex_none()
-            .when(desktop, |d| d.flex().p(px(4.)).gap(px(4.)))
-            .when(!desktop, |d| {
-                d.w(px(64.)).flex().flex_col().items_center().gap(px(8.)).py(px(12.))
-            })
-            .child(liquid.body("rail", &self.scene, 24.))
+            .flex()
+            .p(px(4.))
+            .gap(px(4.))
+            // The title bar is under it, and would take the clicks.
+            .occlude()
+            .child(liquid.body(19., false))
             .children(PAGES.into_iter().map(|(page, icon, label)| {
                 let selected = self.page == page;
                 div().relative().when(selected, |d| d.child(liquid.mark())).child(
-                    widgets::ghost(("rail", page as usize), false, cx)
-                        .when(desktop, |b| b.h(px(40.)).px(px(18.)).rounded(px(20.)))
-                        .when(!desktop, |b| b.size(px(48.)).rounded(px(24.)))
+                    widgets::ghost(("nav", page as usize), false, cx)
+                        .h(px(38.))
+                        .min_w(px(106.))
+                        .px(px(14.))
+                        .rounded(px(19.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
                         .aria_selected(selected)
-                        .when(desktop, |b| b.icon(icon).label(t!(label).into_owned()))
-                        .when(!desktop, |b| {
-                            b.child(Icon::new(icon).size(px(if selected { 22. } else { 20. })))
-                                .tooltip(t!(label).into_owned())
-                        })
-                        .accessibility_label(t!(label).into_owned())
+                        .icon(icon)
+                        .labelled(14., t!(label).into_owned())
                         .on_click(cx.listener(move |menu, _, _, cx| menu.go(page, cx))),
                 )
             }))
     }
+
+    /// How wide a page is.
+    fn room(&self, window: &Window) -> f32 {
+        let frame = gpui_component::window_paddings(window);
+        let width = (window.viewport_size().width - frame.left - frame.right).as_f32() - 2. * MARGIN;
+        if self.over_game { width.min(OVER_GAME[0]) - 2. * MARGIN } else { width }
+    }
+
+    /// What [`Self::tell`] said last.
+    fn note(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (text, wrong) = self.note.clone()?;
+        let icon = if wrong { IconName::TriangleAlert } else { IconName::Check };
+        let pill = widgets::notice(icon, text)
+            .max_w(px(620.))
+            .bg(theme::INK)
+            .when(wrong, |d| d.bg(theme::TEXT).text_color(theme::INK))
+            .shadow(vec![gpui::BoxShadow::new(px(0.), px(4.), gpui::hsla(0., 0., 0., 0.4)).blur_radius(px(14.))]);
+        Some(div().absolute().left_0().right_0().bottom(px(20.)).px(px(MARGIN)).flex().justify_center().child(
+            pill.id("note").role(gpui::Role::Alert).occlude().on_click(cx.listener(|menu, _, _, cx| {
+                menu.note = None;
+                cx.notify();
+            })),
+        ))
+    }
 }
 
-/// The desktop window's column, starting with its title bar.
-fn desktop() -> Div {
-    static IMPULSO: std::sync::LazyLock<Arc<gpui::Image>> = std::sync::LazyLock::new(|| {
-        Arc::new(gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
-            include_bytes!("../../assets/impulso.png").to_vec(),
-        ))
+/// Opens a picker for a file or a folder and hands the choice to `then`: none when the system has no picker.
+fn pick<T: 'static>(
+    files: bool,
+    then: impl FnOnce(&mut T, Option<PathBuf>, &mut Context<T>) + 'static,
+    cx: &mut Context<T>,
+) {
+    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files,
+        directories: !files,
+        multiple: false,
+        prompt: None,
     });
-    div().relative().size_full().flex().flex_col().child(TitleBar::new().child(
-        div().flex().items_center().gap(px(8.))
-            .child(gpui::img(IMPULSO.clone()).size(px(24.)))
-            .child(div().font_weight(gpui::FontWeight::MEDIUM).child(t!("app.name").into_owned())),
-    ))
+    cx.spawn(async move |view, cx| {
+        let path = match paths.await {
+            Ok(Ok(Some(paths))) if !paths.is_empty() => paths.into_iter().next(),
+            Ok(Err(error)) => {
+                log::warn!("picker: {error}");
+                None
+            }
+            // The user changed their mind.
+            _ => return,
+        };
+        let _ = view.update(cx, |view, cx| then(view, path, cx));
+    })
+    .detach();
+}
+
+/// The two pieces of the Impulso mark, as in `assets/impulso.svg`.
+const SLASH: &[(f32, f32)] = &[(16., 224.), (112., 32.), (168., 32.), (72., 224.)];
+const WEDGE: &[(f32, f32)] = &[(168., 88.), (236., 224.), (108., 224.), (132., 176.), (156., 176.), (144., 152.)];
+
+/// The app's mark.
+fn mark(side: Pixels, color: Rgba) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            for points in [SLASH, WEDGE] {
+                let place = |&(x, y): &(f32, f32)| bounds.origin + point(side * (x / 256.), side * (y / 256.));
+                let mut path = PathBuilder::fill();
+                path.add_polygon(&points.iter().map(place).collect::<Vec<_>>(), true);
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .flex_none()
+    .size(side)
+}
+
+/// The desktop window's column. Its title bar shares the first line with what comes in it.
+fn desktop() -> Div {
+    let name = div().flex().items_center().gap(px(8.)).child(mark(px(20.), theme::TEXT)).child(
+        div().text_size(px(13.)).font_weight(gpui::FontWeight::MEDIUM).child(t!("app.name").into_owned()),
+    );
+    div().relative().size_full().flex().flex_col().child(
+        div().absolute().top_0().left_0().right_0().child(TitleBar::new().child(name)),
+    )
 }
 
 impl Render for Menu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.refocus) {
+            self.focus.focus(window, cx);
+        }
         let root = div()
             .id("menu")
             .relative()
             .size_full()
             .font_family(theme::FONT)
             .text_color(theme::TEXT)
-            .text_size(px(15.))
+            .text_size(px(14.))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key));
         if let Some(tour) = self.onboarding.take() {
             let (tour, view) = self.onboarding_view(tour, window, cx);
             self.onboarding = Some(tour);
-            return root.child(material::window_glass(&self.scene)).child(desktop().child(view));
+            return root.child(material::studio()).child(desktop().child(view)).children(self.note(cx));
         }
         if !self.over_game && !self.closing && !window.has_active_dialog(cx) {
             self.show_release_notice(window, cx);
         }
-        let page = match self.page {
-            Page::Games => self.games_page(cx).into_any_element(),
-            Page::Overlay => self.overlay_page(window, cx).into_any_element(),
-            Page::Shortcuts => self.shortcuts_page(cx).into_any_element(),
-            Page::Preferences => self.preferences_page(cx).into_any_element(),
-        };
-        // The rail comes first and the panel follows it.
-        let [rail_open, panel_open] = {
+        let open = {
             let mut open = self.open.borrow_mut();
-            let [rail, panel] = &mut *open;
             if self.closing {
-                [rail, panel].map(|m| m.to(0., 0.16, 1., window, cx))
+                open.to(0., 0.16, 1., window, cx)
             } else {
-                let goal = if self.ready { 1. } else { 0. };
-                [rail.to(goal, 0.34, 0.72, window, cx), panel.to(goal, 0.48, 0.74, window, cx)]
+                open.to(if self.ready { 1. } else { 0. }, 0.42, 0.76, window, cx)
             }
         };
-        let content = |open: f32| ((open - 0.35) / 0.55).clamp(0., 1.);
-        let rail = div()
-            .relative()
-            .flex_none()
-            .child(material::pane("rail-pane", &self.scene, if self.over_game { 32. } else { 24. }, material::RAIL, rail_open))
-            .child(div().relative().opacity(content(rail_open)).child(self.rail(cx)));
+        let content = ((open - 0.35) / 0.55).clamp(0., 1.);
+        let page = if self.quick {
+            self.quick_panel(cx).into_any_element()
+        } else {
+            match self.page {
+                Page::Games if self.selected.is_some() => self.game_page(window, cx),
+                Page::Games => self.library_page(window, cx),
+                Page::Overlay => self.overlay_page(window, cx).into_any_element(),
+                Page::Shortcuts => self.shortcuts_page(cx).into_any_element(),
+                Page::Preferences => self.preferences_page(window, cx).into_any_element(),
+            }
+        };
+        let note = self.note(cx);
+        if !self.over_game {
+            let nav = div().relative().flex_none().pt(px(20.)).flex().justify_center().child(self.nav(cx));
+            let page = div().relative().flex_1().min_h_0().flex().px(px(MARGIN)).pt(px(16.)).pb(px(MARGIN)).child(page);
+            let column = desktop().child(nav.opacity(content)).child(page.opacity(content));
+            return root.child(material::studio()).child(column).children(note);
+        }
+        // Glass at the side to go on playing with, or in the middle for everything. The rest is the game.
+        let quick = self.quick;
+        let dismiss = widgets::plate("dismiss", false, 36., cx, |button| {
+            button
+                .icon(IconName::X)
+                .labelled(13., "Esc")
+                .accessibility_label(t!("close").into_owned())
+                .on_click(cx.listener(|menu, _, window, cx| menu.dismiss(window, cx)))
+        });
+        let inside = div().relative().size_full().flex().flex_col().opacity(content);
+        let inside = if quick {
+            inside.p(px(18.)).child(page)
+        } else {
+            let top = div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .child(div().flex_1())
+                .child(self.nav(cx))
+                .child(div().flex_1().flex().justify_end().child(dismiss));
+            inside.p(px(MARGIN)).gap(px(16.)).child(top).child(div().flex_1().min_h_0().flex().child(page))
+        };
         let panel = div()
+            .id("main-panel")
             .relative()
-            .flex_1()
-            .min_w_0()
-            .when(!self.over_game && matches!(self.page, Page::Shortcuts | Page::Preferences), |d| {
-                d.max_w(px(760.))
+            .h_full()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .map(|d| match quick {
+                true => d.flex_none().w(px(400.)).max_h(px(720.)),
+                false => d.flex_1().min_w_0().max_w(px(OVER_GAME[0])).max_h(px(OVER_GAME[1])),
             })
-            .child(material::pane("panel", &self.scene, 28., material::PANEL, panel_open))
+            .child(material::pane("panel", &self.scene, 28., material::PANEL, open))
+            .child(inside);
+        let scrim = theme::SCRIM.a * if quick { 0.4 } else { 0.8 };
+        root.child(div().absolute().inset_0().bg(Rgba { a: scrim, ..theme::SCRIM }).opacity(open.clamp(0., 1.)))
             .child(
-                div()
-                    .relative()
-                    .size_full()
-                    .p(px(24.))
-                    .flex()
-                    .opacity(content(panel_open))
-                    .child(page),
-            );
-        if self.over_game {
-            // Floating rail on the left, panel in the middle, everything else is the game.
-            root.child(div().absolute().inset_0().bg(theme::SCRIM).opacity(rail_open.clamp(0., 1.))).child(
                 div()
                     .id("scrim")
                     .relative()
                     .size_full()
                     .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(16.))
-                    .p(px(24.))
+                    .p(px(16.))
+                    .when(quick, |d| d.justify_end().items_start())
+                    .when(!quick, |d| d.px(px(MARGIN)).justify_center().items_center())
                     .on_click(cx.listener(|menu, _, window, cx| menu.dismiss(window, cx)))
-                    .child(rail.id("rail-panel").on_click(|_, _, cx| cx.stop_propagation()))
-                    .child(
-                        panel
-                            .id("main-panel")
-                            .on_click(|_, _, cx| cx.stop_propagation())
-                            .max_w(px(1120.))
-                            .h_full()
-                            .max_h(px(720.)),
-                    ),
+                    .child(panel),
             )
-        } else {
-            root.child(material::window_glass(&self.scene)).child(
-                desktop()
-                    .child(div().flex_none().flex().justify_center().pb(px(16.)).child(rail))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .justify_center()
-                            .gap(px(20.))
-                            .px(px(20.))
-                            .pb(px(16.))
-                            .when(self.page == Page::Games, |d| {
-                                let list = div().flex_none().flex().opacity(content(panel_open));
-                                d.child(list.child(self.game_list(cx)))
-                            })
-                            .child(panel),
-                    ),
-            )
-        }
+            .children(note)
     }
 }

@@ -52,18 +52,12 @@ pub struct Load {
 }
 
 impl Load {
-    /// `64 °C · 231 W`
-    pub fn heat(&self) -> Option<String> {
-        let parts = [self.celsius.map(|v| format!("{v} °C")), self.watts.map(|v| format!("{v} W"))];
-        let text = parts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        (!text.is_empty()).then_some(text)
-    }
-
-    /// `97% · 64 °C · 231 W`
-    pub fn text(&self) -> Option<String> {
-        let parts = [self.percent.map(|v| format!("{v}%")), self.heat()];
-        let text = parts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        (!text.is_empty()).then_some(text)
+    /// `97% · 64 °C` and `GPU · 231 W`, as far as there are sensors for it.
+    pub fn text(&self) -> Option<(String, String)> {
+        let join = |parts: [Option<String>; 2]| parts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let load = join([self.percent.map(|v| format!("{v}%")), self.celsius.map(|v| format!("{v} °C"))]);
+        let name = join([Some("GPU".into()), self.watts.map(|v| format!("{v} W"))]);
+        (!load.is_empty()).then_some((load, name))
     }
 }
 

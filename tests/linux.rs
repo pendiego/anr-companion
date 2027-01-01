@@ -65,7 +65,7 @@ fn the_overlay_and_the_menu_work_over_a_wine_game() {
     let prefix = temp.join("prefix");
     let wine = Command::new("wine").arg(&exe).env("WINEPREFIX", &prefix).env("WINEDEBUG", "-all").env("WINEDLLOVERRIDES", "mscoree,mshtml=").spawn();
     let _notepad = Running(wine.expect("wine"));
-    let (window, pid) = wait_for("Wine window in front", || {
+    let (_, pid) = wait_for("Wine window in front", || {
         platform::foreground().filter(|&(_, pid)| platform::exe_of(pid).as_deref() == Some(&exe))
     });
     let modules = platform::modules(pid);
@@ -77,7 +77,7 @@ fn the_overlay_and_the_menu_work_over_a_wine_game() {
     fs::write(
         config.join("ANR Companion/config.toml"),
         format!(
-            "onboarded = true\ntray_notice_shown = true\nauto_update = false\nauto_update_app = false\n\
+            "onboarded = true\nauto_update = false\nauto_update_app = false\n\
              seen_version = \"{}\"\n[[manual_games]]\nname = \"Fake Game\"\nroot = \"{}\"\n",
             anr_companion::selfupdate::VERSION,
             game.display()
@@ -92,7 +92,7 @@ fn the_overlay_and_the_menu_work_over_a_wine_game() {
             .env("WAYLAND_DISPLAY", "no-such-compositor");
         app
     };
-    let first = Running(app().arg("--background").spawn().expect("app"));
+    let mut first = Running(app().arg("--background").spawn().expect("app"));
     let app_pid = first.0.id();
 
     // What ANR writes while the game draws.
@@ -106,8 +106,12 @@ fn the_overlay_and_the_menu_work_over_a_wine_game() {
     let windows = || -> Vec<String> {
         xdotool(&["search", "--onlyvisible", "--class", platform::APP_ID]).lines().map(str::to_owned).collect()
     };
-    let hud = wait_for("overlay", || windows().into_iter().next());
-    let geometry = xdotool(&["getwindowgeometry", "--shell", &hud]);
+    let geometry_of = |window: &str| xdotool(&["getwindowgeometry", "--shell", window]);
+    // With its first numbers the overlay gets another window. The other one there is a tip, at the bottom.
+    std::thread::sleep(Duration::from_secs(1));
+    let hud = wait_for("overlay", || windows().into_iter().find(|w| geometry_of(w).lines().any(|l| l == "Y=0")));
+    screenshot("tip");
+    let geometry = geometry_of(&hud);
     let value = |key: &str| -> i32 {
         geometry.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).unwrap().parse().unwrap()
     };
@@ -131,15 +135,20 @@ fn the_overlay_and_the_menu_work_over_a_wine_game() {
     xdotool(&["key", "ctrl+F11"]);
     wait_for("menu with the keyboard", || (focused_pid() == Some(app_pid)).then_some(()));
     std::thread::sleep(Duration::from_secs(2));
-    // The search box, then letters: the screenshot shows them.
-    xdotool(&["mousemove", "275", "78", "click", "1"]);
+    screenshot("panel");
+    // Everything, back to the library, then the search box and letters: the screenshot shows them.
+    for (x, y) in [("1064", "696"), ("150", "123"), ("1040", "126")] {
+        xdotool(&["mousemove", x, y, "click", "1"]);
+        std::thread::sleep(Duration::from_secs(1));
+    }
     xdotool(&["type", "--delay", "100", "fake"]);
     std::thread::sleep(Duration::from_secs(1));
     screenshot("menu");
     assert!(drawn("menu", "1280x800+0+0") > 256, "the menu drew nothing");
     xdotool(&["key", "Escape"]);
     wait_for("game with the keyboard again", || {
-        (platform::foreground()? == (window, pid) && focused_pid() != Some(app_pid)).then_some(())
+        // By its process: Wine may have put another window in the place of the first.
+        (platform::foreground()?.1 == pid && focused_pid() != Some(app_pid)).then_some(())
     });
 
     let mut second = app().spawn().expect("second start");
@@ -151,6 +160,11 @@ fn the_overlay_and_the_menu_work_over_a_wine_game() {
     std::thread::sleep(Duration::from_secs(2));
     screenshot("desktop");
     assert!(drawn("desktop", "1280x800+0+0") > 256, "the window drew nothing");
+    // The first time it closes, a tip says how to come back: there is no tray here.
+    xdotool(&["key", "Escape"]);
+    wait_for("word about the way back", || windows().iter().any(|w| geometry_of(w).contains("WIDTH=404")).then_some(()));
+    std::thread::sleep(Duration::from_secs(1));
+    screenshot("tray");
 
     // The game closes: its prefix now prefers ANR's library.
     drop(_notepad);
@@ -159,5 +173,49 @@ fn the_overlay_and_the_menu_work_over_a_wine_game() {
         let registry = fs::read_to_string(prefix.join("user.reg")).ok()?;
         registry.contains("\"_nvngx\"=\"native,builtin\"").then_some(())
     });
+
+    // Gamescope has an X server of its own, so its game never comes to the front of this one.
+    let other = temp.join("other");
+    assert!(Command::new("cp").arg("-a").args([&prefix, &other]).status().unwrap().success());
+    let _server = Running(Command::new("Xvfb").args([":77", "-screen", "0", "800x600x24"]).spawn().expect("Xvfb"));
+    std::thread::sleep(Duration::from_secs(1));
+    let mut wine = Command::new("wine");
+    wine.arg(&exe).env("WINEPREFIX", &other).env("WINEDEBUG", "-all").env("WINEDLLOVERRIDES", "mscoree,mshtml=");
+    let _game = Running(wine.env("DISPLAY", ":77").env("GAMESCOPE_WAYLAND_DISPLAY", "gamescope-0").spawn().expect("wine"));
+    wait_for("game on another X server", || {
+        let config = fs::read_to_string(config.join("ANR Companion/config.toml")).ok()?;
+        config.contains(&format!("prefix = \"{}\"", other.display())).then_some(())
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    screenshot("gamescope");
+    // Without a tray, this is the only way out: Settings, then Quit.
+    assert!(app().status().expect("another start").success());
+    std::thread::sleep(Duration::from_secs(2));
+    for (x, y) in [("779", "63"), ("573", "496")] {
+        xdotool(&["mousemove", x, y, "click", "1"]);
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    assert!(wait_for("end of the app", || first.0.try_wait().unwrap()).success());
+    let _ = Command::new("wineserver").arg("-k").env("WINEPREFIX", &other).status();
     let _ = fs::remove_dir_all::<PathBuf>(temp);
+}
+
+/// What **Record** in the panel over the game does: ANR has nothing but its keys.
+#[test]
+#[ignore = "needs an X server and a window manager"]
+fn a_key_reaches_the_window_in_front() {
+    use std::{io::Read as _, process::Stdio};
+    let mut xev = Command::new("xev").args(["-event", "keyboard"]).stdout(Stdio::piped()).spawn().expect("xev");
+    let mut out = xev.stdout.take().unwrap();
+    let xev = Running(xev);
+    wait_for("window in front", || platform::foreground().filter(|front| front.1 == xev.0.id()));
+    platform::press(anr_companion::hotkeys::vk("F6").unwrap());
+    platform::press(anr_companion::hotkeys::vk("Insert").unwrap());
+    std::thread::sleep(Duration::from_secs(1));
+    drop(xev);
+    let mut text = String::new();
+    out.read_to_string(&mut text).unwrap();
+    for key in ["F6", "Insert"] {
+        assert_eq!(text.matches(&format!(", {key})")).count(), 2, "{key} goes down and up: {text}");
+    }
 }

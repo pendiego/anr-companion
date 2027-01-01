@@ -10,6 +10,7 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
+use super::launchers::STEAM;
 use crate::compat;
 
 /// A live process's executable. For Wine, the `.exe` it runs instead of Wine itself.
@@ -32,7 +33,7 @@ pub fn exe_of(pid: u32) -> Option<PathBuf> {
         let file = path.rsplit(|&b| b == b'/').next().unwrap_or_default();
         String::from_utf8_lossy(file).eq_ignore_ascii_case(&name)
     };
-    let exe = here(mapped(&maps).find(is_it)?);
+    let exe = here(flatpak_of(pid).as_deref(), mapped(&maps).find(is_it)?);
     found.insert(pid, (started, exe.clone()));
     Some(exe)
 }
@@ -64,19 +65,31 @@ fn mapped(maps: &[u8]) -> impl Iterator<Item = &[u8]> {
     })
 }
 
-/// Flatpak's Steam has its own idea of the home folder.
-fn here(path: &[u8]) -> PathBuf {
+/// The Flatpak a process runs in: every sandbox has this file.
+fn flatpak_of(pid: u32) -> Option<String> {
+    let info = fs::read_to_string(format!("/proc/{pid}/root/.flatpak-info")).ok()?;
+    info.lines().find_map(|line| line.strip_prefix("name=")).map(str::to_owned)
+}
+
+/// Where a file of a Flatpak is for everybody else: it has its own `/var`, and may have its own home folder.
+pub fn outside(app: &str, home: &Path, path: &Path) -> PathBuf {
+    let own = home.join(".var/app").join(app);
+    // Where `/home` is a link to `/var/home`, both names show up.
+    let resolved = fs::canonicalize(home).unwrap_or_else(|_| home.to_owned());
+    let inside = [Path::new("/var"), home, &resolved].into_iter();
+    let mut found = inside.filter_map(|folder| Some(own.join(path.strip_prefix(folder).ok()?)));
+    found.find(|path| path.exists()).unwrap_or_else(|| path.to_owned())
+}
+
+/// A path a process uses, outside the sandbox it may be in.
+fn here(app: Option<&str>, path: &[u8]) -> PathBuf {
     let path = Path::new(OsStr::from_bytes(path));
-    if !path.exists()
-        && let Some(home) = dirs::home_dir()
-        && let Ok(rest) = path.strip_prefix(&home)
-    {
-        let outside = home.join(".var/app/com.valvesoftware.Steam").join(rest);
-        if outside.exists() {
-            return outside;
-        }
-    }
-    path.to_owned()
+    let app = match app {
+        Some(app) => app,
+        None if path.exists() => return path.to_owned(),
+        None => STEAM,
+    };
+    dirs::home_dir().map_or_else(|| path.to_owned(), |home| outside(app, &home, path))
 }
 
 /// Full paths of the programs and libraries a process has loaded. Empty when the system does not let us look.
@@ -87,20 +100,42 @@ pub fn modules(pid: u32) -> Vec<String> {
         [".dll", ".exe", ".so"].iter().any(|end| name.ends_with(end))
     };
     let unique: BTreeSet<&[u8]> = mapped(&maps).filter(code).collect();
-    unique.into_iter().map(|path| here(path).to_string_lossy().into_owned()).collect()
+    let app = flatpak_of(pid);
+    unique.into_iter().map(|path| here(app.as_deref(), path).to_string_lossy().into_owned()).collect()
+}
+
+fn pids() -> impl Iterator<Item = u32> {
+    let entries = fs::read_dir("/proc").into_iter().flatten().flatten();
+    entries.filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+}
+
+/// Every process and its executable.
+pub fn processes() -> Vec<(u32, PathBuf)> {
+    pids().filter_map(|pid| Some((pid, exe_of(pid)?))).collect()
+}
+
+/// The Wine prefix a process was told to use.
+pub fn wine_prefix(pid: u32) -> Option<PathBuf> {
+    Some(here(flatpak_of(pid).as_deref(), variable(pid, "WINEPREFIX")?.as_bytes()))
+}
+
+/// Why the overlay cannot show over a process, as a locale key. Gamescope has an X server of its own, and a Wayland
+/// window is on none.
+pub fn hidden(pid: u32, modules: &[String]) -> Option<&'static str> {
+    const GAMESCOPE: &str = "GAMESCOPE_WAYLAND_DISPLAY";
+    if variable(pid, GAMESCOPE).is_some_and(|theirs| std::env::var_os(GAMESCOPE) != Some(theirs)) {
+        return Some("game.overlay_gamescope");
+    }
+    modules.iter().any(|path| path.ends_with("/winewayland.so")).then_some("game.overlay_wayland")
 }
 
 /// Whether a Wine server is up for this prefix.
 pub fn wineserver_runs(prefix: &Path) -> bool {
     let Ok(prefix) = fs::canonicalize(prefix) else { return false };
-    let processes = fs::read_dir("/proc").into_iter().flatten().flatten();
-    let pids = processes.filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok());
-    pids.filter(|pid| fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| exe.ends_with("wineserver")))
-        .filter_map(|pid| {
-            // Without the variable, Wine uses this one.
-            let set = variable(pid, "WINEPREFIX").map(PathBuf::from);
-            set.or_else(|| dirs::home_dir().map(|home| home.join(".wine")))
-        })
+    pids()
+        .filter(|pid| fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| exe.ends_with("wineserver")))
+        // Without the variable, Wine uses this one.
+        .filter_map(|pid| wine_prefix(pid).or_else(|| Some(dirs::home_dir()?.join(".wine"))))
         .any(|used| fs::canonicalize(used).is_ok_and(|used| used == prefix))
 }
 

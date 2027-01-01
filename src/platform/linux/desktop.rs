@@ -1,6 +1,8 @@
 //! What the app tells the desktop about itself: one copy at a time, the menu entry and the autostart.
+//! And what it asks: whether there is a tray, and to say something without a window.
 
 use std::{
+    collections::HashMap,
     fs, io,
     os::{
         linux::net::SocketAddrExt as _,
@@ -13,6 +15,9 @@ use std::{
     sync::OnceLock,
     time::Duration,
 };
+
+use ashpd::zbus::{self, Variant};
+use futures_lite::future;
 
 use super::APP_ID;
 
@@ -158,4 +163,37 @@ pub fn set_autostart(on: bool) -> io::Result<()> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
+}
+
+/// What the desktop answers, unless it takes too long.
+fn ask<T>(question: impl Future<Output = zbus::Result<T>>) -> Option<T> {
+    let answer = async { question.await.map_err(|error| log::warn!("desktop: {error}")).ok() };
+    let late = async {
+        async_io::Timer::after(Duration::from_secs(2)).await;
+        None
+    };
+    async_io::block_on(future::or(answer, late))
+}
+
+/// Whether there is somewhere to show the tray icon. GNOME has nowhere without an extension.
+pub fn has_tray() -> bool {
+    const TRAY: &str = "org.kde.StatusNotifierWatcher";
+    let shown = ask(async {
+        let bus = zbus::Connection::session().await?;
+        let tray = zbus::Proxy::new(&bus, TRAY, "/StatusNotifierWatcher", TRAY).await?;
+        tray.get_property("IsStatusNotifierHostRegistered").await
+    });
+    shown.unwrap_or(false)
+}
+
+/// Says something through the desktop, for when there is no window to say it in.
+pub fn notify(title: &str, text: &str) {
+    const SERVICE: &str = "org.freedesktop.Notifications";
+    ask(async {
+        let bus = zbus::Connection::session().await?;
+        let hints = HashMap::<&str, Variant>::new();
+        // No notification before it to replace, no buttons, and the desktop's own time on screen.
+        let what = (title, 0u32, APP_ID, title, text, [""; 0], hints, -1i32);
+        bus.call_method(Some(SERVICE), "/org/freedesktop/Notifications", Some(SERVICE), "Notify", &what).await
+    });
 }

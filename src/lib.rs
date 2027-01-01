@@ -4,6 +4,7 @@ rust_i18n::i18n!("locales", fallback = "en");
 
 pub mod compat;
 pub mod config;
+pub mod covers;
 pub mod game;
 pub mod glass;
 pub mod gpu;

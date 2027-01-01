@@ -42,6 +42,6 @@ Você pode apagar o arquivo quando quiser. Se você nunca apagou e ele não est�
 
 ## Ligar ou desligar
 
-Em **Preferências**, use **Enviar relatórios de erro**. Ao desligar, nada mais é enviado a partir daquele momento.
+Em **Ajustes**, use **Enviar relatórios de erro**. Ao desligar, nada mais é enviado a partir daquele momento.
 
-**Relatar problema**, também em Preferências, é outra coisa: abre uma página pública no GitHub, onde você mesmo escreve o relato.
+**Relatar problema**, também em Ajustes, é outra coisa: abre uma página pública no GitHub, onde você mesmo escreve o relato.

@@ -15,13 +15,16 @@ fn registry(prefix: &Path) -> PathBuf {
     prefix.join("user.reg")
 }
 
-/// Where a game's Windows lives: Steam keeps it next to the library, the others show it while they run.
+/// Where a game's Windows lives: Steam keeps it next to the library, other launchers say it in their settings, and a
+/// running game shows it.
 pub fn prefix(game: &Game, known: Option<&Path>) -> Option<PathBuf> {
     let steam = game.id.strip_prefix("steam:").and_then(|id| {
         // `<library>/steamapps/common/<game>`
         Some(game.root.ancestors().nth(2)?.join("compatdata").join(id).join("pfx"))
     });
-    steam.into_iter().chain(known.map(Path::to_owned)).find(|p| registry(p).is_file())
+    // Proton's is one folder further in.
+    let told = game.prefix.iter().flat_map(|prefix| [prefix.join("pfx"), prefix.clone()]);
+    steam.into_iter().chain(told).chain(known.map(Path::to_owned)).find(|p| registry(p).is_file())
 }
 
 /// Whether the prefix already prefers the game's own `dll`.

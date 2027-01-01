@@ -1,53 +1,92 @@
-//! The in-game overlay: a pill or a card. The overlay page previews this same element.
-//! Every size is fixed, so the window can be made exactly as big as its content.
+//! The in-game overlay: a number, a pill or a card. The overlay page previews this same element.
+//! Every size is worked out before drawing, so the window can be made exactly as big as its content.
 
 use std::time::Instant;
 
 use gpui::{
-    BoxShadow, Context, Div, Entity, FontWeight, Hsla, IntoElement, ParentElement, Pixels, Render, Rgba,
-    SharedString, Size, Styled, Window, div, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, size,
+    AnyElement, App, BoxShadow, Context, Div, Entity, FontWeight, Hsla, IntoElement, ParentElement, Pixels, Render,
+    Rgba, Size, Styled, Window, div, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::{Icon, chart::AreaChart};
 use gpui_kit_assets::IconName;
 use rust_i18n::t;
 
-use super::material::static_rim;
+use super::widgets;
 use crate::{
-    config::{Hud, HudStyle},
+    config::{Hud, HudStyle, Position},
     state::AppState,
     telemetry::Metrics,
     theme,
 };
 
+/// What a window over the game shows: the overlay, or a tip in its place.
 pub struct HudView {
     state: Entity<AppState>,
+    tip: Option<Tip>,
 }
 
 impl HudView {
-    pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
-        HudView { state }
+    pub fn new(state: Entity<AppState>, tip: Option<Tip>, cx: &mut Context<Self>) -> Self {
+        if tip.is_none() {
+            cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        }
+        HudView { state, tip }
     }
 }
 
 impl Render for HudView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let margin = div().size_full().p(px(MARGIN));
+        if let Some(tip) = &self.tip {
+            return margin.child(tip.draw(cx));
+        }
         let state = self.state.read(cx);
-        div().p(px(MARGIN)).child(hud(&state.metrics, &state.config.hud, Instant::now()))
+        // The window lags a frame behind a number that needs more room: stay in its corner.
+        corner(margin, state.config.hud.position.anchor()).child(hud(
+            &state.metrics,
+            &state.config.hud,
+            Instant::now(),
+            cx,
+        ))
     }
+}
+
+/// Puts what `around` holds in the place `anchor` says.
+pub(super) fn corner(around: Div, (h, v): (u8, u8)) -> Div {
+    around
+        .flex()
+        .flex_col()
+        .when(h == 0, |d| d.items_start())
+        .when(h == 1, |d| d.items_center())
+        .when(h == 2, |d| d.items_end())
+        .when(v == 0, |d| d.justify_start())
+        .when(v == 1, |d| d.justify_center())
+        .when(v == 2, |d| d.justify_end())
 }
 
 fn number(value: Option<f32>, decimals: usize) -> String {
     value.map_or_else(|| "—".into(), |v| format!("{v:.decimals$}"))
 }
 
-fn ms(value: Option<f32>) -> String {
-    format!("{} ms", number(value, 1))
+/// `1440→2160p`: the widths do not fit.
+fn resolution(m: &Metrics) -> String {
+    match (m.render, m.output) {
+        (Some((_, from)), Some((_, to))) => format!("{from}→{to}p"),
+        _ => "—".into(),
+    }
 }
 
-/// `2160p`: the width does not fit a card row.
-pub(super) fn height(size: Option<(u32, u32)>) -> String {
-    size.map_or_else(|| "—".into(), |(_, h)| format!("{h}p"))
+/// What ANR takes of each frame.
+fn cost(m: &Metrics) -> String {
+    m.anr_ms().map_or_else(|| "—".into(), |ms| format!("{ms:.1} ms"))
+}
+
+/// The worst moments: a locale key and the FPS.
+fn low(m: &Metrics) -> (&'static str, String) {
+    match m.low_1 {
+        Some(low) => ("metric.low", number(Some(low), 0)),
+        None => ("metric.lowest", number(m.lowest(), 0)),
+    }
 }
 
 fn elapsed(since: Instant, now: Instant) -> String {
@@ -55,123 +94,238 @@ fn elapsed(since: Instant, now: Instant) -> String {
     format!("{:02}:{:02}", secs / 60, secs % 60)
 }
 
-enum Segment {
-    Waiting,
-    Inactive(&'static str, f32),
-    Text(String, f32),
-    Recording(String),
+const PAD: f32 = 14.;
+const GAP: f32 = 12.;
+const CARD: [f32; 2] = [264., 16.];
+const CHART: f32 = 40.;
+
+/// How wide a text is. Digits count as the widest one, so a number that changes keeps its width.
+fn width(text: &str, size: f32, weight: FontWeight, cx: &App) -> f32 {
+    let fonts = cx.text_system();
+    let font = fonts.resolve_font(&gpui::Font { weight, ..gpui::font(theme::FONT) });
+    let of = |c: char| {
+        if c.is_ascii_digit() {
+            0.65 * size
+        } else {
+            fonts.advance(font, px(size), c).map_or(0.6 * size, |advance| advance.width.as_f32())
+        }
+    };
+    text.chars().map(of).sum::<f32>().ceil()
 }
 
-/// Why there are no numbers, and the room it takes in the pill.
-fn inactive(m: &Metrics) -> (&'static str, f32) {
-    if m.wrong_api { ("hud.wrong_api", 164.) } else { ("hud.inactive", 112.) }
+/// A number and its unit.
+struct Reading {
+    value: String,
+    unit: String,
+    /// Room for this many characters even when the number is shorter.
+    room: usize,
+    /// Text sizes of both.
+    sizes: [f32; 2],
+    weight: FontWeight,
 }
 
-/// The pill's segments and their fixed widths.
-fn segments(m: &Metrics, cfg: &Hud, now: Instant) -> Vec<Segment> {
+impl Reading {
+    fn value_width(&self, cx: &App) -> f32 {
+        let missing = self.room.saturating_sub(self.value.chars().count());
+        width(&format!("{}{}", "0".repeat(missing), self.value), self.sizes[0], self.weight, cx)
+    }
+
+    fn width(&self, cx: &App) -> f32 {
+        self.value_width(cx) + 4. + width(&self.unit, self.sizes[1], FontWeight::SEMIBOLD, cx)
+    }
+
+    fn draw(self, color: Rgba, scale: f32, cx: &App) -> Div {
+        let s = |v: f32| px(v * scale);
+        let [value, unit] = self.sizes;
+        div()
+            .flex_none()
+            .w(s(self.width(cx)))
+            .flex()
+            .items_baseline()
+            .gap(s(4.))
+            .child(
+                div()
+                    .w(s(self.value_width(cx)))
+                    .flex()
+                    .justify_end()
+                    .text_size(s(value))
+                    .line_height(s(value * 1.2))
+                    .font_weight(self.weight)
+                    .text_color(color)
+                    .child(self.value),
+            )
+            .child(
+                div()
+                    .text_size(s(unit))
+                    .line_height(s(value * 1.2))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::FAINT)
+                    .child(self.unit),
+            )
+    }
+}
+
+/// The number that matters most: the FPS, or what ANR costs when it does not know the FPS.
+fn headline(m: &Metrics, cfg: &Hud, sizes: [f32; 2]) -> Option<Reading> {
+    let (value, unit) = match m.fps() {
+        Some(fps) if cfg.fps => (format!("{fps:.0}"), "FPS"),
+        _ if cfg.cost => (number(m.anr_ms(), 1), "ms"),
+        _ => return None,
+    };
+    // A card keeps its width whatever the number does.
+    let room = if sizes == BIG { 0 } else { 3 };
+    Some(Reading { value, unit: unit.into(), room, sizes, weight: FontWeight::BOLD })
+}
+
+/// What follows it in the pill.
+fn details(m: &Metrics, cfg: &Hud) -> Vec<Reading> {
     let mut out = Vec::new();
-    if m.warning.is_some() || m.wrong_api {
-        let (text, width) = inactive(m);
-        out.push(Segment::Inactive(text, width));
+    let mut add = |value: String, unit: String, room| {
+        out.push(Reading { value, unit, room, sizes: [13., 10.], weight: FontWeight::SEMIBOLD })
+    };
+    if cfg.multiplier
+        && let Some(k) = m.multiplier
+    {
+        add(format!("{k}X"), "FG".into(), 2);
+    }
+    let fps = cfg.fps && m.fps_real.is_some();
+    if fps {
+        let (name, value) = low(m);
+        add(value, t!(name).into_owned(), 2);
+        if let Some(cost) = m.anr_ms().filter(|_| cfg.cost) {
+            add(format!("{cost:.1}"), "ms".into(), 3);
+        }
+    }
+    // Without an FPS the resolution takes its slot.
+    if cfg.resolution && !fps && m.render.is_some() {
+        add(resolution(m), String::new(), 0);
+    }
+    out
+}
+
+/// Something to say instead of numbers.
+pub struct Notice {
+    pub icon: IconName,
+    pub title: String,
+    pub help: String,
+}
+
+impl Notice {
+    fn new(icon: IconName, title: &str, help: &str) -> Notice {
+        Notice { icon, title: t!(title).into_owned(), help: t!(help).into_owned() }
+    }
+
+    pub fn size(&self, cx: &App) -> (f32, f32) {
+        let text = width(&self.title, 13., FontWeight::SEMIBOLD, cx) + width(&self.help, 12., FontWeight::MEDIUM, cx);
+        (12. + 15. + 8. + text + 8. + 1. + 8. + 16., 36.)
+    }
+
+    pub fn draw(self, scale: f32) -> Div {
+        let s = |v: f32| px(v * scale);
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .gap(s(8.))
+            .pl(s(12.))
+            .pr(s(16.))
+            .child(Icon::new(self.icon).size(s(15.)).flex_none())
+            .child(div().text_size(s(13.)).font_weight(FontWeight::SEMIBOLD).child(self.title))
+            .child(div().flex_none().w(px(1.)).h(s(12.)).bg(theme::BORDER))
+            .child(div().text_size(s(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::MUTED).child(self.help))
+    }
+}
+
+/// Why there are no numbers.
+fn notice(m: &Metrics) -> Option<Notice> {
+    if m.wrong_api {
+        Some(Notice::new(IconName::TriangleAlert, "hud.wrong_api", "hud.wrong_api_help"))
+    } else if m.warning.is_some() {
+        Some(Notice::new(IconName::PowerOff, "hud.inactive", m.advice.unwrap_or("hud.see_menu")))
     } else if !m.has_data() {
-        out.push(Segment::Waiting);
+        Some(Notice::new(IconName::LoaderCircle, "hud.waiting", "hud.waiting_help"))
     } else {
-        if cfg.fps && let Some((value, _)) = m.fps() {
-            out.push(Segment::Text(format!("{value:.0} FPS"), 64.));
-        }
-        if cfg.multiplier && let Some(k) = m.multiplier {
-            out.push(Segment::Text(format!("{k}X"), 24.));
-        }
+        None
+    }
+}
+
+/// The card's cells below the chart: `(label, value)`, two in a row.
+fn cells(m: &Metrics, cfg: &Hud, now: Instant) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let fps = cfg.fps && m.fps_real.is_some();
+    if fps {
+        let (name, value) = low(m);
+        out.push((t!(name).into_owned(), value));
         if cfg.cost {
-            out.push(Segment::Text(ms(m.anr_ms()), 52.));
+            out.push((t!("metric.cost").into_owned(), cost(m)));
         }
-        // Without an FPS the resolution takes its slot.
-        if cfg.resolution && m.fps_real.is_none() && m.render.is_some() {
-            out.push(Segment::Text(format!("{} → {}", height(m.render), height(m.output)), 112.));
-        }
+    }
+    if cfg.resolution && m.render.is_some() {
+        out.push((t!("metric.resolution").into_owned(), resolution(m)));
+    }
+    if let Some((load, name)) = m.load.text().filter(|_| cfg.gpu) {
+        out.push((name, load));
     }
     if let Some(since) = m.recording_since {
-        out.push(Segment::Recording(format!("{} {}", t!("hud.rec"), elapsed(since, now))));
+        out.push((t!("hud.recording").into_owned(), format!("● {}", elapsed(since, now))));
     }
     out
 }
 
-fn segment_width(segment: &Segment) -> f32 {
-    match segment {
-        Segment::Waiting => 196.,
-        Segment::Inactive(_, width) | Segment::Text(_, width) => *width,
-        Segment::Recording(_) => 88.,
-    }
-}
-
-const PAD: f32 = 16.;
-const GAP: f32 = 12.;
-const DOT: f32 = 8.;
-const CARD_WIDTH: f32 = 240.;
-const ROW: f32 = 20.;
-const BIG: f32 = 40.;
-const CHART: f32 = 48.;
-
-/// Card rows below the headline: `(label, value)`.
-fn rows(m: &Metrics, cfg: &Hud) -> Vec<(SharedString, String)> {
-    let mut out: Vec<(SharedString, String)> = Vec::new();
-    let mut row = |key: &str, value: String| out.push((t!(key).into_owned().into(), value));
-    if m.has_data() {
-        if cfg.multiplier && let Some(k) = m.multiplier {
-            row("metric.multiplier", format!("{k}X"));
+/// The game's own FPS and what frame generation makes of it, beside the headline.
+fn origin(m: &Metrics, cfg: &Hud) -> Option<(String, String)> {
+    let k = m.multiplier.filter(|_| cfg.multiplier)?;
+    let real = m.fps_real.filter(|_| cfg.fps && m.fps_shown.is_some());
+    Some(match real {
+        Some(real) => {
+            (t!("hud.real", fps = format!("{real:.0}")).into_owned(), t!("hud.generated", k = k).into_owned())
         }
-        if cfg.fps && m.fps_real.is_some() {
-            // The headline has the one with frame generation.
-            if m.fps_shown.is_some() {
-                row("metric.fps_real", number(m.fps_real, 0));
-            }
-            match m.low_1 {
-                Some(low) => row("metric.low", number(Some(low), 0)),
-                None => row("metric.lowest", number(m.lowest(), 0)),
-            }
-        }
-        if cfg.cost {
-            row("metric.cost", ms(m.anr_ms()));
-        }
-        if cfg.resolution && m.render.is_some() {
-            row("metric.resolution", format!("{} → {}", height(m.render), height(m.output)));
-        }
-        if cfg.gpu && let Some(load) = m.load.text() {
-            row("GPU", load);
-        }
-    }
-    out
+        None => (format!("{k}X"), t!("metric.multiplier").into_owned()),
+    })
 }
 
 fn shows_chart(m: &Metrics, cfg: &Hud) -> bool {
-    cfg.chart && m.history.len() > 1 && m.warning.is_none() && !m.wrong_api
+    cfg.chart && m.history.len() > 1
 }
 
-fn has_headline(m: &Metrics, cfg: &Hud) -> bool {
-    m.warning.is_some()
-        || m.wrong_api
-        || !m.has_data()
-        || (cfg.fps && m.fps_real.is_some())
-        || (cfg.cost && m.fps_real.is_none())
+const BIG: [f32; 2] = [44., 11.];
+
+/// The time of a recording, beside the numbers.
+fn recording_width(size: f32, cx: &App) -> f32 {
+    8. + 6. + width("00:00", size, FontWeight::SEMIBOLD, cx)
 }
 
-fn unscaled_size(m: &Metrics, cfg: &Hud, now: Instant) -> (f32, f32) {
+fn unscaled_size(m: &Metrics, cfg: &Hud, now: Instant, cx: &App) -> (f32, f32) {
+    if let Some(notice) = notice(m) {
+        return notice.size(cx);
+    }
+    let recording = m.recording_since.is_some();
     match cfg.style {
+        HudStyle::Minimal => {
+            let mut width = 20. + headline(m, cfg, [15., 9.]).map_or(0., |h| h.width(cx));
+            if recording {
+                width += recording_width(12., cx) + 8.;
+            }
+            (width, 28.)
+        }
         HudStyle::Pill => {
-            let segments = segments(m, cfg, now);
-            let width: f32 = segments.iter().map(|s| segment_width(s) + GAP).sum();
-            (PAD * 2. + DOT + width, 36.)
+            let head = headline(m, cfg, [20., 10.]);
+            let details = details(m, cfg);
+            // The line between the two.
+            let line = if head.is_some() && !details.is_empty() { 1. + GAP } else { 0. };
+            let mut widths: Vec<f32> = head.iter().chain(&details).map(|reading| reading.width(cx)).collect();
+            widths.extend(recording.then(|| recording_width(13., cx)));
+            let gaps = widths.len().saturating_sub(1) as f32 * GAP;
+            (PAD * 2. + line + gaps + widths.iter().sum::<f32>(), 36.)
         }
         HudStyle::Card => {
-            let rows = rows(m, cfg).len() as f32 + f32::from(u8::from(m.recording_since.is_some()));
-            let mut height = PAD * 2. + rows * ROW;
-            if has_headline(m, cfg) {
-                height += BIG;
-            }
-            if shows_chart(m, cfg) {
-                height += CHART + 8.;
-            }
-            (CARD_WIDTH, height)
+            let rows = cells(m, cfg, now).len().div_ceil(2);
+            let head = headline(m, cfg, BIG).is_some() || origin(m, cfg).is_some();
+            let blocks = [(head, 46.), (shows_chart(m, cfg), CHART), (rows > 0, 1.)];
+            let mut heights: Vec<f32> = blocks.into_iter().filter(|b| b.0).map(|b| b.1).collect();
+            heights.extend((0..rows).map(|_| 36.));
+            let gaps = heights.len().saturating_sub(1) as f32 * GAP;
+            (CARD[0], 2. * CARD[1] + heights.iter().sum::<f32>() + gaps)
         }
     }
 }
@@ -180,121 +334,190 @@ fn unscaled_size(m: &Metrics, cfg: &Hud, now: Instant) -> (f32, f32) {
 pub const MARGIN: f32 = 16.;
 
 /// The overlay window: [`hud`] plus its margin.
-pub fn window_size(m: &Metrics, cfg: &Hud, now: Instant) -> Size<Pixels> {
-    hud_size(m, cfg, now) + size(px(2. * MARGIN), px(2. * MARGIN))
+pub fn window_size(m: &Metrics, cfg: &Hud, now: Instant, cx: &App) -> Size<Pixels> {
+    hud_size(m, cfg, now, cx) + size(px(2. * MARGIN), px(2. * MARGIN))
 }
 
 /// The exact size of [`hud`] for the same arguments.
-pub fn hud_size(m: &Metrics, cfg: &Hud, now: Instant) -> Size<Pixels> {
-    let (w, h) = unscaled_size(m, cfg, now);
+pub fn hud_size(m: &Metrics, cfg: &Hud, now: Instant, cx: &App) -> Size<Pixels> {
+    let (w, h) = unscaled_size(m, cfg, now, cx);
     let scale = cfg.scale as f32 / 100.;
     size(px((w * scale).ceil()), px((h * scale).ceil()))
 }
 
-fn state_dot(m: &Metrics, cfg: &Hud, scale: f32) -> Div {
-    let color: Rgba = if m.recording_since.is_some() { theme::ERROR } else { theme::accent(cfg.accent) };
-    // Waiting is a ring, data a filled dot: state is not colour alone.
+/// Dark glass to read over any game. Nothing refracts, so it never repaints by itself.
+fn glass(size: Size<Pixels>, radius: f32, opacity: f32) -> Div {
+    let top = Rgba { r: 0.165, g: 0.173, b: 0.2, a: opacity };
+    let bottom = Rgba { a: opacity, ..theme::INK };
     div()
         .flex_none()
-        .size(px(DOT * scale))
-        .rounded_full()
-        .when(m.has_data(), |d| d.bg(color))
-        .when(!m.has_data(), |d| d.border_1().border_color(color))
-}
-
-pub fn hud(m: &Metrics, cfg: &Hud, now: Instant) -> Div {
-    let scale = cfg.scale as f32 / 100.;
-    let s = |v: f32| px(v * scale);
-    let size = hud_size(m, cfg, now);
-    // Glass without anything to refract: a lit top, a shaded bottom and a bright rim. It never repaints by itself.
-    let mut background = theme::PANEL;
-    background.a = cfg.opacity as f32 / 100.;
-    let top = Rgba { r: 0.17, g: 0.19, b: 0.24, a: background.a };
-    let corner = match cfg.style {
-        HudStyle::Pill => size.height.as_f32() / 2.,
-        HudStyle::Card => 18. * scale,
-    };
-    let accent = theme::accent(cfg.accent);
-    let root = div()
         .w(size.width)
         .h(size.height)
         .relative()
-        .bg(linear_gradient(180., linear_color_stop(top, 0.), linear_color_stop(background, 0.7)))
-        .shadow(vec![BoxShadow::new(px(0.), px(2.), gpui::hsla(0., 0., 0., 0.36)).blur_radius(px(7.))])
+        .rounded(px(radius))
+        .bg(linear_gradient(180., linear_color_stop(top, 0.), linear_color_stop(bottom, 1.)))
+        .shadow(vec![BoxShadow::new(px(0.), px(3.), gpui::hsla(0., 0., 0., 0.40)).blur_radius(px(10.))])
+        // On top, so it takes no room from the content.
+        .child(div().absolute().inset_0().rounded(px(radius)).border_1().border_color(theme::BORDER))
         .font_family(theme::FONT)
         .font_features(theme::tabular())
         .text_color(theme::TEXT)
-        .text_size(s(13.))
-        .line_height(s(ROW))
-        .whitespace_nowrap();
-    let warning = || Icon::new(IconName::TriangleAlert).size(s(16.));
-    let root = root.child(static_rim(corner, 0.9));
+        .whitespace_nowrap()
+}
+
+fn recording(since: Instant, now: Instant, size: f32, scale: f32) -> Div {
+    let s = |v: f32| px(v * scale);
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(s(6.))
+        .text_size(s(size))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(div().flex_none().size(s(8.)).rounded_full().bg(theme::TEXT))
+        .child(elapsed(since, now))
+}
+
+pub fn hud(m: &Metrics, cfg: &Hud, now: Instant, cx: &App) -> Div {
+    let scale = cfg.scale as f32 / 100.;
+    let s = |v: f32| px(v * scale);
+    let size = hud_size(m, cfg, now, cx);
+    let opacity = cfg.opacity as f32 / 100.;
+    let accent = theme::accent(cfg.accent);
+    let half = size.height.as_f32() / 2.;
+    if let Some(notice) = notice(m) {
+        return glass(size, half, opacity).child(notice.draw(scale));
+    }
     match cfg.style {
-        HudStyle::Pill => root
-            .rounded_full()
-            .flex()
-            .items_center()
-            .px(s(PAD))
-            .gap(s(GAP))
-            .child(state_dot(m, cfg, scale))
-            .children(segments(m, cfg, now).into_iter().map(|segment| {
-                let width = s(segment_width(&segment));
-                let cell = div().flex_none().w(width).flex().items_center().gap(s(4.)).font_weight(FontWeight::MEDIUM);
-                match segment {
-                    Segment::Waiting => cell.child(t!("hud.waiting").into_owned()),
-                    Segment::Inactive(text, _) => cell.child(warning()).child(t!(text).into_owned()),
-                    Segment::Text(text, _) => cell.child(text),
-                    Segment::Recording(text) => cell.text_color(theme::ERROR).child(text),
-                }
-            })),
-        HudStyle::Card => {
-            let headline = div().flex().items_center().gap(s(8.)).h(s(BIG)).child(state_dot(m, cfg, scale));
-            let headline = if m.warning.is_some() || m.wrong_api {
-                headline.child(warning()).child(t!(inactive(m).0).into_owned())
-            } else if !m.has_data() {
-                headline.child(t!("hud.waiting").into_owned())
-            } else {
-                let (value, unit) = match m.fps() {
-                    Some((value, name)) => (format!("{value:.0}"), t!(name).into_owned()),
-                    None => (number(m.anr_ms(), 1), "ms".into()),
-                };
-                headline
-                    .child(
-                        div()
-                            .text_size(s(34.))
-                            .line_height(s(BIG))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(accent)
-                            .child(value),
-                    )
-                    .child(div().text_color(theme::MUTED).child(unit))
-            };
-            root.rounded(s(18.))
+        HudStyle::Minimal => glass(size, half, opacity).child(
+            div()
+                .size_full()
                 .flex()
-                .flex_col()
-                .p(s(PAD))
-                .when(has_headline(m, cfg), |d| d.child(headline))
-                .children(rows(m, cfg).into_iter().map(|(label, value)| {
-                    div()
-                        .flex()
-                        .justify_between()
-                        .h(s(ROW))
-                        .child(div().text_color(theme::MUTED).child(label))
-                        .child(div().font_weight(FontWeight::MEDIUM).child(value))
-                }))
-                .when_some(m.recording_since, |d, since| {
-                    let text = format!("● {} {}", t!("hud.rec"), elapsed(since, now));
-                    d.child(div().h(s(ROW)).text_color(theme::ERROR).font_weight(FontWeight::SEMIBOLD).child(text))
-                })
-                .when(shows_chart(m, cfg), |d| {
-                    d.child(div().mt(s(8.)).h(s(CHART)).w_full().child(chart(m, accent)))
-                })
+                .items_center()
+                .gap(s(8.))
+                .px(s(10.))
+                .children(headline(m, cfg, [15., 9.]).map(|reading| reading.draw(accent, scale, cx)))
+                .children(m.recording_since.map(|since| recording(since, now, 12., scale))),
+        ),
+        HudStyle::Pill => {
+            let details = details(m, cfg);
+            let head = headline(m, cfg, [20., 10.]);
+            let line = head.is_some() && !details.is_empty();
+            glass(size, half, opacity).child(
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .gap(s(GAP))
+                    .px(s(PAD))
+                    .children(head.map(|reading| reading.draw(accent, scale, cx)))
+                    .when(line, |d| d.child(div().flex_none().w(s(1.)).h(s(16.)).bg(theme::BORDER)))
+                    .children(details.into_iter().map(|reading| reading.draw(theme::TEXT, scale, cx)))
+                    .children(m.recording_since.map(|since| recording(since, now, 13., scale))),
+            )
+        }
+        HudStyle::Card => {
+            let mut cells = cells(m, cfg, now).into_iter();
+            let mut rows: Vec<AnyElement> = Vec::new();
+            while let Some(first) = cells.next() {
+                let cell = |(label, value)| figure(label, value, scale).flex_1().min_w_0();
+                let second = cells.next().map_or_else(|| div().flex_1(), cell);
+                rows.push(div().flex().gap(s(GAP)).child(cell(first)).child(second).into_any_element());
+            }
+            let head = performance(headline(m, cfg, BIG), origin(m, cfg), accent, scale, cx);
+            glass(size, 24. * scale, opacity).child(
+                div()
+                    .size_full()
+                    .p(s(CARD[1]))
+                    .flex()
+                    .flex_col()
+                    .gap(s(GAP))
+                    .children(head)
+                    .when(shows_chart(m, cfg), |d| d.child(div().flex_none().h(s(CHART)).child(chart(m, accent))))
+                    .when(!rows.is_empty(), |d| d.child(div().flex_none().h(s(1.)).bg(theme::LINE)))
+                    .children(rows),
+            )
         }
     }
 }
 
+/// A label over its value.
+fn figure(label: String, value: String, scale: f32) -> Div {
+    let s = |v: f32| px(v * scale);
+    div()
+        .flex()
+        .flex_col()
+        .gap(s(2.))
+        .whitespace_nowrap()
+        .child(small(label, scale))
+        .child(div().text_size(s(16.)).line_height(s(20.)).font_weight(FontWeight::SEMIBOLD).child(value))
+}
+
+fn small(text: String, scale: f32) -> Div {
+    let s = |v: f32| px(v * scale);
+    div().text_size(s(11.)).line_height(s(14.)).font_weight(FontWeight::MEDIUM).text_color(theme::MUTED).child(text)
+}
+
+/// The headline of a card, big, with `beside` at the other end.
+fn performance(
+    headline: Option<Reading>,
+    beside: Option<(String, String)>,
+    accent: Rgba,
+    scale: f32,
+    cx: &App,
+) -> Option<Div> {
+    let s = |v: f32| px(v * scale);
+    if headline.is_none() && beside.is_none() {
+        return None;
+    }
+    let beside = beside.map(|(top, bottom)| {
+        div()
+            .flex_none()
+            .pb(s(6.))
+            .flex()
+            .flex_col()
+            .items_end()
+            .child(div().text_size(s(13.)).line_height(s(16.)).font_weight(FontWeight::SEMIBOLD).child(top))
+            .child(small(bottom, scale))
+    });
+    let headline = headline.map_or_else(div, |reading| reading.draw(accent, scale, cx));
+    Some(div().flex_none().h(s(46.)).flex().items_end().justify_between().child(headline).children(beside))
+}
+
+/// The same numbers inside the menu, whatever the overlay shows: headline, chart and the three that explain it.
+pub(super) fn live(m: &Metrics, accent: Rgba, cx: &App) -> Div {
+    let all = Hud::default();
+    let (low_name, low_value) = low(m);
+    let figures = [
+        (t!(low_name).into_owned(), low_value),
+        (t!("metric.cost").into_owned(), cost(m)),
+        (t!("metric.resolution").into_owned(), resolution(m)),
+    ];
+    let unit = match m.fps_real.zip(m.multiplier).filter(|_| m.fps_shown.is_some()) {
+        Some((real, k)) => format!("FPS · {real:.0} × {k}X"),
+        None if m.fps().is_some() => "FPS".into(),
+        None => "ms".into(),
+    };
+    let headline = headline(m, &all, BIG).map(|reading| Reading { unit, ..reading });
+    widgets::surface(20.)
+        .flex_none()
+        .p(px(14.))
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .font_features(theme::tabular())
+        .children(performance(headline, m.load.text(), accent, 1., cx))
+        .when(m.history.len() > 1, |d| d.child(div().flex_none().h(px(44.)).child(chart(m, accent))))
+        .child(
+            div()
+                .flex()
+                .gap(px(10.))
+                .children(figures.into_iter().map(|(label, value)| figure(label, value, 1.).flex_1().min_w_0())),
+        )
+}
+
 /// The last frame times, filled down to zero.
-pub fn chart(m: &Metrics, color: Rgba) -> impl IntoElement {
+fn chart(m: &Metrics, color: Rgba) -> impl IntoElement {
     let data: Vec<(usize, f64)> = m.history.iter().map(|&v| f64::from(v)).enumerate().collect();
     let color = Hsla::from(color);
     AreaChart::new(data)
@@ -310,4 +533,102 @@ pub fn chart(m: &Metrics, color: Rgba) -> impl IntoElement {
         .grid(false)
         .appear(false)
         .interactive(false)
+}
+
+/// Something said for a few seconds, away from the numbers.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tip {
+    /// Which keys there are: the menu's and the overlay's.
+    Keys { menu: String, overlay: String },
+    /// A recording began, and the key that ends it.
+    Recording(String),
+    /// Options changed that the game only reads when it starts.
+    Saved,
+    /// The window closed, the app did not. Without a tray there is another way back.
+    Closed { tray: bool },
+}
+
+impl Tip {
+    fn notice(&self) -> Option<Notice> {
+        Some(match self {
+            Tip::Recording(key) => Notice {
+                icon: IconName::CircleDot,
+                title: t!("hud.recording").into_owned(),
+                help: t!("hud.stop", key = key).into_owned(),
+            },
+            Tip::Saved => Notice::new(IconName::Check, "hud.saved", "hud.saved_help"),
+            Tip::Keys { .. } | Tip::Closed { .. } => return None,
+        })
+    }
+
+    /// The keys and what each does.
+    fn keys(&self) -> Vec<(String, String)> {
+        let Tip::Keys { menu, overlay } = self else { return Vec::new() };
+        [(menu, "hud.menu"), (overlay, "hud.hide")]
+            .into_iter()
+            .filter(|(key, _)| !key.is_empty())
+            .map(|(key, what)| (key.replace('+', " "), t!(what).into_owned()))
+            .collect()
+    }
+
+    /// Its window, with the margin.
+    pub fn window_size(&self, cx: &App) -> Size<Pixels> {
+        let (w, h) = match self {
+            Tip::Closed { tray } => (372., if *tray { 64. } else { 82. }),
+            Tip::Keys { .. } => {
+                let one = |(key, what): &(String, String)| {
+                    let cap = 12. + width(key, 10., FontWeight::BOLD, cx);
+                    cap + 5. + width(what, 11., FontWeight::MEDIUM, cx) + 4.
+                };
+                let keys = self.keys();
+                (12. + keys.iter().map(one).sum::<f32>() + keys.len().saturating_sub(1) as f32 * 6., 28.)
+            }
+            _ => self.notice().map_or((0., 0.), |notice| notice.size(cx)),
+        };
+        size(px(w + 2. * MARGIN), px(h + 2. * MARGIN))
+    }
+
+    /// Where it goes: out of the overlay's way.
+    pub fn position(&self, overlay: Position) -> Position {
+        match self {
+            Tip::Closed { .. } => Position::BottomRight,
+            _ if overlay == Position::BottomLeft => Position::BottomRight,
+            _ => Position::BottomLeft,
+        }
+    }
+
+    pub fn draw(&self, cx: &App) -> Div {
+        let window = self.window_size(cx);
+        let size = size(window.width - px(2. * MARGIN), window.height - px(2. * MARGIN));
+        if let Some(notice) = self.notice() {
+            return glass(size, 18., 0.85).child(notice.draw(1.));
+        }
+        if let Tip::Closed { tray } = self {
+            let notice = t!(if *tray { "tray.notice" } else { "tray.none" }).into_owned();
+            let mark = widgets::bright(10.).flex_none().size(px(36.)).flex().items_center().justify_center();
+            return glass(size, 18., 0.94).child(
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .p(px(14.))
+                    .child(mark.child(super::mark(px(22.), theme::INK)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(widgets::label(t!("app.name").into_owned()).text_size(px(13.)))
+                            .child(widgets::caption(notice).text_size(px(12.)).whitespace_normal()),
+                    ),
+            );
+        }
+        glass(size, 14., 0.85).child(div().size_full().flex().items_center().gap(px(6.)).px(px(6.)).children(
+            self.keys().into_iter().map(|(key, what)| {
+                div().flex_none().flex().items_center().gap(px(5.)).pr(px(4.)).child(widgets::key_cap(key)).child(
+                    div().text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(theme::MUTED).child(what),
+                )
+            }),
+        ))
+    }
 }

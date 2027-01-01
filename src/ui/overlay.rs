@@ -6,10 +6,11 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement, RenderImage,
+    AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement, RenderImage,
     StatefulInteractiveElement as _, Styled, StyledImage as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
+    Icon,
     slider::{SliderEvent, SliderState},
 };
 use gpui_kit_assets::IconName;
@@ -17,8 +18,8 @@ use rust_i18n::t;
 
 use super::{
     Menu, hud,
-    material::{Knob, Toggle},
-    widgets,
+    material::Knob,
+    widgets::{self, Labelled as _},
 };
 use crate::{
     config::{Accent, Hud, HudStyle, Position},
@@ -69,7 +70,33 @@ impl Menu {
         });
     }
 
-    pub(super) fn overlay_page(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The overlay's looks, and none at all.
+    pub(super) fn style_picker(&mut self, id: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let cfg = self.state.read(cx).config.hud;
+        let options = [
+            (Some(HudStyle::Minimal), "overlay.minimal"),
+            (Some(HudStyle::Pill), "overlay.pill"),
+            (Some(HudStyle::Card), "overlay.card"),
+            (None, "overlay.hidden"),
+        ]
+        .map(|(style, name)| (style, t!(name).into_owned().into()));
+        let menu = cx.entity().downgrade();
+        let pick = move |style: Option<HudStyle>, _: &mut Window, cx: &mut gpui::App| {
+            let _ = menu.update(cx, |menu, cx| {
+                menu.edit_hud(
+                    |hud| {
+                        hud.hidden = style.is_none();
+                        hud.style = style.unwrap_or(hud.style);
+                    },
+                    cx,
+                )
+            });
+        };
+        let chosen = Some(cfg.style).filter(|_| !cfg.hidden);
+        widgets::segmented(id, &options, Some(chosen), true, pick, &self.liquid(id), cx)
+    }
+
+    pub(super) fn overlay_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cfg = self.state.read(cx).config.hud;
         let sliders = self.hud_sliders.get_or_insert_with(|| {
             let mut slider = |min: f32, max: f32, step: f32, value: u32, apply: fn(&mut Hud, u32)| {
@@ -90,16 +117,9 @@ impl Menu {
         let [scale, opacity] = [sliders[0].0.clone(), sliders[1].0.clone()];
         let slider_row = |label: &str, state: &gpui::Entity<SliderState>, value: u32| {
             let name = t!(label).into_owned();
-            widgets::setting_row(
-                name.clone(),
-                None,
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(div().w(px(160.)).child(Knob::new(state, name)))
-                    .child(div().w(px(48.)).whitespace_nowrap().font_features(theme::tabular()).child(format!("{value}%"))),
-            )
+            let number = div().w(px(40.)).text_size(px(13.)).font_features(theme::tabular()).child(format!("{value}%"));
+            let slider = div().w(px(140.)).child(Knob::new(state, name.clone()));
+            widgets::setting_row(name, None, div().flex().items_center().gap(px(10.)).child(slider).child(number))
         };
 
         // The preview draws the real HUD at the chosen corner.
@@ -108,57 +128,61 @@ impl Menu {
         if card {
             metrics.load = Load { percent: Some(97), celsius: Some(64), watts: Some(231) };
         }
-        let (h, v) = cfg.position.anchor();
-        let now = Instant::now();
+        let sample_tag = div()
+            .absolute()
+            .left(px(hud::MARGIN))
+            .when(cfg.position.anchor() == (0, 2), |d| d.top(px(hud::MARGIN)))
+            .when(cfg.position.anchor() != (0, 2), |d| d.bottom(px(hud::MARGIN)))
+            .h(px(28.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .rounded(px(14.))
+            .bg(gpui::Rgba { a: 0.8, ..theme::INK })
+            .text_size(px(11.))
+            .child(t!("metric.sample").into_owned());
+        let room = self.room(window);
+        // Beside the controls, or above them where there is no room.
+        let wide = room > 1000.;
+        let shown = hud::window_size(&metrics, &cfg, Instant::now(), cx);
         let preview = div()
             .relative()
             .flex_none()
-            .h(hud::window_size(&metrics, &cfg, now).height.max(px(220.)))
-            .rounded(px(18.))
+            .when(wide, |d| d.flex_1().h_full())
+            .when(!wide, |d| d.w_full().h(shown.height.max(px(200.))))
+            .rounded(px(24.))
             .overflow_hidden()
-            .child(gpui::img(horizon()).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Cover))
-            .p(px(hud::MARGIN))
-            .flex()
-            .flex_col()
-            .when(h == 0, |d| d.items_start())
-            .when(h == 1, |d| d.items_center())
-            .when(h == 2, |d| d.items_end())
-            .when(v == 0, |d| d.justify_start())
-            .when(v == 1, |d| d.justify_center())
-            .when(v == 2, |d| d.justify_end())
-            .child(hud::hud(&metrics, &cfg, now));
-
-        let style = widgets::segmented(
-            "style",
-            &[
-                (HudStyle::Pill, t!("overlay.pill").into_owned().into()),
-                (HudStyle::Card, t!("overlay.card").into_owned().into()),
-            ],
-            cfg.style,
-            {
-                let menu = cx.entity().downgrade();
-                move |style, _, cx| {
-                    let _ = menu.update(cx, |menu, cx| menu.edit_hud(|h| h.style = style, cx));
-                }
-            },
-            (&self.liquid("style"), &self.scene),
-            cx,
-        );
+            .child(
+                gpui::img(horizon())
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .rounded(px(24.))
+                    .object_fit(gpui::ObjectFit::Cover),
+            )
+            .child(div().absolute().inset_0().rounded(px(24.)).border_1().border_color(theme::BORDER))
+            .child(sample_tag)
+            .child(
+                hud::corner(div().relative().size_full().p(px(hud::MARGIN)), cfg.position.anchor())
+                    .when(!cfg.hidden, |d| d.child(hud::hud(&metrics, &cfg, Instant::now(), cx))),
+            );
 
         let grid = div().flex().flex_col().gap(px(4.)).children((0..3).map(|row| {
             div().flex().gap(px(4.)).children((0..3).map(|column| {
                 match Position::GRID[row * 3 + column] {
-                    None => div().size(px(36.)).into_any_element(),
+                    None => div().w(px(32.)).h(px(22.)).into_any_element(),
                     Some(position) => {
                         let chosen = position == cfg.position;
-                        widgets::ghost(("position", row * 3 + column), chosen, cx)
-                            .size(px(36.))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(if chosen { theme::TEXT } else { theme::PANEL_BORDER })
-                            .accessibility_label(widgets::tr(&key("position", position)))
-                            .tooltip(widgets::tr(&key("position", position)))
-                            .when(chosen, |b| b.child(IconName::Check))
+                        let name = widgets::tr(&key("position", position));
+                        widgets::chip(("position", row * 3 + column), chosen, false, cx)
+                            .w(px(32.))
+                            .h(px(22.))
+                            .px(px(0.))
+                            .rounded(px(6.))
+                            .accessibility_label(name.clone())
+                            .tooltip(name)
+                            // Empty, a button would take the size of an icon.
+                            .child(div())
                             .on_click(cx.listener(move |menu, _, _, cx| menu.edit_hud(|h| h.position = position, cx)))
                             .into_any_element()
                     }
@@ -166,75 +190,80 @@ impl Menu {
             }))
         }));
 
-        let accents = div().flex().gap(px(8.)).children(Accent::ALL.into_iter().enumerate().map(|(i, accent)| {
+        let accents = div().flex().gap(px(4.)).children(Accent::ALL.into_iter().enumerate().map(|(i, accent)| {
             let chosen = accent == cfg.accent;
             let name = widgets::tr(&key("accent", accent));
-            widgets::ghost(("accent", i), false, cx)
-                .size(px(36.))
-                .rounded_full()
+            widgets::ghost(("accent", i), true, cx)
+                .size(px(26.))
+                .px(px(0.))
+                .rounded(px(13.))
                 .accessibility_label(name.clone())
+                .aria_selected(chosen)
                 .tooltip(name)
                 .child(
                     div()
-                        .size(px(28.))
+                        .size(px(22.))
                         .rounded_full()
                         .bg(theme::accent(accent))
-                        .text_color(theme::INK)
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(chosen, |d| d.child(IconName::Check)),
+                        .when(chosen, |d| d.child(Icon::new(IconName::Check).size(px(14.)))),
                 )
                 .on_click(cx.listener(move |menu, _, _, cx| menu.edit_hud(|h| h.accent = accent, cx)))
         }));
 
-        let toggle = |id: &'static str, label: &str, on: bool, apply: fn(&mut Hud, bool), cx: &mut Context<Self>| {
-            let name = t!(label).into_owned();
-            widgets::setting_row(
-                name.clone(),
-                None,
-                Toggle::new(id, on, name, {
-                    let menu = cx.entity().downgrade();
-                    move |on, _, cx| {
-                        let _ = menu.update(cx, |menu, cx| menu.edit_hud(|h| apply(h, on), cx));
-                    }
-                }),
-            )
-        };
-
-        let appearance = widgets::card()
-            .flex_1()
-            .min_w_0()
-            .child(widgets::setting_row(t!("overlay.style").into_owned(), None, style))
-            .child(widgets::setting_row(t!("overlay.position").into_owned(), None, grid))
+        let picker = self.style_picker("style", cx);
+        let appearance = widgets::card(t!("overlay.appearance").into_owned())
+            .child(widgets::line())
+            .child(picker)
+            .child(widgets::line())
+            .child(widgets::setting_row(
+                t!("overlay.position").into_owned(),
+                Some(t!("overlay.position_help").into_owned().into()),
+                grid,
+            ))
+            .child(widgets::line())
             .child(slider_row("overlay.scale", &scale, cfg.scale))
+            .child(widgets::line())
             .child(slider_row("overlay.opacity", &opacity, cfg.opacity))
+            .child(widgets::line())
             .child(widgets::setting_row(t!("overlay.accent").into_owned(), None, accents));
-        let metrics = widgets::card()
-            .w(px(240.))
-            .flex_none()
-            .child(widgets::heading(t!("overlay.metrics").into_owned()))
-            .child(toggle("m-fps", "FPS", cfg.fps, |h, on| h.fps = on, cx))
-            .child(toggle("m-multiplier", "metric.multiplier", cfg.multiplier, |h, on| h.multiplier = on, cx))
-            .child(toggle("m-cost", "metric.cost", cfg.cost, |h, on| h.cost = on, cx))
-            .child(toggle("m-resolution", "metric.resolution", cfg.resolution, |h, on| h.resolution = on, cx))
-            .child(toggle("m-chart", "overlay.chart", cfg.chart, |h, on| h.chart = on, cx))
-            .when(card, |list| list.child(toggle("m-gpu", "GPU", cfg.gpu, |h, on| h.gpu = on, cx)));
 
+        type Metric = (&'static str, &'static str, bool, fn(&mut Hud));
+        let metrics: [Metric; 6] = [
+            ("m-fps", "metric.fps", cfg.fps, |h| h.fps ^= true),
+            ("m-multiplier", "metric.multiplier", cfg.multiplier, |h| h.multiplier ^= true),
+            ("m-cost", "metric.cost", cfg.cost, |h| h.cost ^= true),
+            ("m-resolution", "metric.resolution", cfg.resolution, |h| h.resolution ^= true),
+            ("m-chart", "overlay.chart", cfg.chart, |h| h.chart ^= true),
+            ("m-gpu", "metric.gpu", cfg.gpu, |h| h.gpu ^= true),
+        ];
+        let metrics = metrics.into_iter().filter(|metric| card || metric.0 != "m-gpu").map(|(id, name, on, flip)| {
+            widgets::chip(id, on, true, cx)
+                .labelled(13., t!(name).into_owned())
+                .on_click(cx.listener(move |menu, _, _, cx| menu.edit_hud(flip, cx)))
+        });
+        let metrics = widgets::card(t!("overlay.metrics").into_owned())
+            .child(div().flex().flex_wrap().gap(px(8.)).children(metrics))
+            // The resolution, the chart and the card's load only fit there.
+            .when(cfg.style != HudStyle::Card, |d| d.child(widgets::hint(t!("overlay.metrics_help").into_owned())));
+
+        let controls = div().flex().flex_col().gap(px(12.)).child(appearance).child(metrics);
+        let body = div().id("overlay-body").flex_1().min_h_0().flex().gap(px(16.));
+        let body = if wide {
+            body.child(preview)
+                .child(controls.id("overlay-controls").flex_none().w(px(432.)).h_full().overflow_y_scroll())
+        } else {
+            body.flex_col().overflow_y_scroll().child(preview).child(controls.flex_none())
+        };
         div()
-            .id("overlay-page")
-            .flex_1()
+            .size_full()
             .min_w_0()
-            .min_h_0()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(16.))
-            .child(div().flex().flex_none().items_center().justify_between()
-                .child(widgets::title(t!("overlay.title").into_owned()))
-                .child(widgets::caption(t!("metric.sample").into_owned()).bg(theme::PANEL).rounded_full().px(px(12.)).py(px(4.))))
-            .child(preview)
-            .child(widgets::caption(t!("overlay.note").into_owned()))
-            .child(div().flex().flex_none().items_start().gap(px(16.)).child(appearance).child(metrics))
+            .gap(px(13.))
+            .child(widgets::page_title(t!("overlay.title").into_owned(), t!("overlay.note").into_owned()))
+            .child(body)
     }
 }

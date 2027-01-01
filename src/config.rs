@@ -35,6 +35,7 @@ impl Language {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HudStyle {
+    Minimal,
     #[default]
     Pill,
     Card,
@@ -94,6 +95,8 @@ impl Accent {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Hud {
+    /// The user turned the overlay off, with its key, the tray or a style named “Hidden”.
+    pub hidden: bool,
     pub style: HudStyle,
     pub position: Position,
     /// Percent.
@@ -113,10 +116,12 @@ pub struct Hud {
 impl Default for Hud {
     fn default() -> Self {
         Hud {
+            hidden: false,
             style: HudStyle::Pill,
             position: Position::TopRight,
             scale: 100,
-            opacity: 72,
+            // Nothing blurs the game behind it, so it has to be dark enough to read on its own.
+            opacity: 85,
             accent: Accent::White,
             fps: true,
             multiplier: true,
@@ -153,6 +158,9 @@ pub struct GameConfig {
     /// Where the game really runs from, when it is not the folder its files suggest.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exe_dir: Option<PathBuf>,
+    /// The cover the user chose: a file in the app's own folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover: Option<String>,
     /// ANR's library was seen loaded in it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub loads: bool,
@@ -176,6 +184,7 @@ impl Default for GameConfig {
             version: None,
             modern_api: None,
             exe_dir: None,
+            cover: None,
             loads: false,
             prefix: None,
             dll_override: None,

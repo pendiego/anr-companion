@@ -10,27 +10,22 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement, Render, SharedString,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Render, SharedString,
     Styled, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::{
-    Disableable as _, WindowExt as _,
-    checkbox::Checkbox,
-    notification::Notification,
-};
+use gpui_component::{Disableable as _, WindowExt as _, checkbox::Checkbox};
 use gpui_kit_assets::IconName;
 use rust_i18n::t;
 
 use super::{
     Menu,
-    material::{self, Scene},
-    widgets,
+    material::Liquid,
+    widgets::{self, Labelled as _},
 };
 use crate::{
     game::{self, InstallKind},
     install::{self, Error, Package, Plan},
     state::AppState,
-    theme,
 };
 
 enum Status {
@@ -41,15 +36,17 @@ enum Status {
 
 pub struct Form {
     state: Entity<AppState>,
-    scene: Scene,
     title: SharedString,
     game: String,
     uninstall: bool,
     /// ANR 1.0 rather than the newest.
     beta: bool,
+    versions: Liquid,
     exe_dir: PathBuf,
     anti_cheat: bool,
     acknowledged: bool,
+    /// The folder picker did not open.
+    no_picker: bool,
     status: Status,
     /// Download progress in permille; 1000 once the script runs.
     progress: Arc<AtomicU32>,
@@ -58,7 +55,6 @@ pub struct Form {
 impl Form {
     fn new(
         state: Entity<AppState>,
-        scene: Scene,
         title: SharedString,
         game: String,
         uninstall: bool,
@@ -68,14 +64,15 @@ impl Form {
         let (exe_dir, anti_cheat) = (found.exe_dir.clone(), found.anti_cheat);
         Some(Form {
             state,
-            scene,
             title,
             game,
             uninstall,
             beta: false,
+            versions: Liquid::default(),
             exe_dir,
             anti_cheat,
             acknowledged: false,
+            no_picker: false,
             status: Status::Idle,
             progress: Arc::default(),
         })
@@ -128,12 +125,12 @@ impl Form {
                             Some(version) => state.installed(&id, version),
                             None => state.uninstalled(&id),
                         }
+                        let done = if uninstall { "uninstall.done" } else { "install.done" };
+                        state.done = Some(t!(done).into_owned());
                         cx.notify();
                     });
                     form.status = Status::Idle;
                     window.close_dialog(cx);
-                    let done = if uninstall { "uninstall.done" } else { "install.done" };
-                    window.push_notification(Notification::success(t!(done).into_owned()), cx);
                 }
                 Err(error) => {
                     if !matches!(error, Error::Busy) {
@@ -152,112 +149,73 @@ impl Form {
         })
         .detach();
     }
-
-    fn version(&self, beta: bool, name: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let chosen = self.beta == beta;
-        widgets::ghost(("version", usize::from(beta)), chosen, cx)
-            .flex_1()
-            .min_w_0()
-            .h(px(40.))
-            .rounded(px(20.))
-            .border_1()
-            .border_color(if chosen { theme::TEXT } else { theme::PANEL_BORDER })
-            .accessibility_label(t!(name).into_owned())
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .items_center()
-                    .w_full()
-                    .px(px(8.))
-                    .when(chosen, |d| d.child(IconName::Check))
-                    .child(t!(name).into_owned()),
-            )
-            .on_click(cx.listener(move |form, _, _, cx| {
-                form.beta = beta;
-                cx.notify();
-            }))
-    }
 }
 
 impl Render for Form {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let working = matches!(self.status, Status::Working);
+        let failed = matches!(self.status, Status::Failed(_));
         let blocked = working || (!self.uninstall && self.anti_cheat && !self.acknowledged);
         let progress = self.progress.load(Ordering::Relaxed);
 
-        let mut form = div()
-            .id("install-form")
-            .relative()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .p(px(20.))
-            .font_family(theme::FONT)
-            .child(material::pane("dialog", &self.scene, 28., material::PANEL, 1.))
-            .child(div().relative().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(self.title.clone()));
+        let mut form = widgets::dialog(self.title.clone());
         if self.uninstall {
-            form = form.child(t!("uninstall.body").into_owned());
+            form = form.child(widgets::caption(t!("uninstall.body").into_owned()));
         } else {
-            let help = if self.beta { "install.v1_help" } else { "install.v2_help" };
-            form = form.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(widgets::heading(t!("install.version").into_owned()))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(8.))
-                            .child(self.version(false, "install.v2", cx))
-                            .child(self.version(true, "install.v1", cx)),
-                    )
-                    .child(widgets::caption(t!(help).into_owned())),
-            );
-            let how = if game::other_optiscaler(&self.exe_dir) { "install.addon" } else { "install.how" };
-            form = form.child(widgets::caption(t!(how).into_owned()));
-            form = form.child(
-                widgets::card().gap(px(4.)).child(widgets::caption(t!("install.folder").into_owned())).child(
-                    div()
+            let options = [(false, t!("install.v2").into_owned().into()), (true, t!("install.v1").into_owned().into())];
+            let this = cx.entity().downgrade();
+            let pick = move |beta, _: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |form, cx| {
+                    // Under way, there is no other choice.
+                    if !matches!(form.status, Status::Working) {
+                        form.beta = beta;
+                        cx.notify();
+                    }
+                });
+            };
+            let what = t!(if self.beta { "install.v1_help" } else { "install.v2_help" });
+            let how = t!(if game::other_optiscaler(&self.exe_dir) { "install.addon" } else { "install.how" });
+            let change = widgets::plate("change-folder", false, 32., cx, |button| {
+                button.disabled(working).labelled(13., t!("install.change").into_owned()).on_click(cx.listener(
+                    |_, _, _, cx| {
+                        let changed = |form: &mut Form, path: Option<PathBuf>, cx: &mut Context<Form>| {
+                            form.no_picker = path.is_none();
+                            cx.notify();
+                            let Some(path) = path else { return };
+                            form.state.update(cx, |state, cx| {
+                                state.set_exe_dir(&form.game, path.clone());
+                                cx.notify();
+                            });
+                            form.exe_dir = path;
+                        };
+                        super::pick(false, changed, cx);
+                    },
+                ))
+            });
+            form = form
+                .child(widgets::segmented("version", &options, Some(self.beta), true, pick, &self.versions, cx))
+                .child(widgets::caption(format!("{what} {how}")))
+                .child(
+                    widgets::surface(16.)
+                        .p(px(11.))
                         .flex()
                         .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .child(div().min_w_0().truncate().child(self.exe_dir.display().to_string()))
+                        .gap(px(10.))
                         .child(
-                            widgets::plate("change-folder", false, 36., cx, |button| button
-                                .disabled(working)
-                                .label(t!("install.change").into_owned())
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-                                        files: false,
-                                        directories: true,
-                                        multiple: false,
-                                        prompt: None,
-                                    });
-                                    cx.spawn(async move |form, cx| {
-                                        let Ok(Ok(Some(paths))) = paths.await else { return };
-                                        let Some(path) = paths.into_iter().next() else { return };
-                                        let _ = form.update(cx, |form, cx| {
-                                            form.state.update(cx, |state, cx| {
-                                                state.set_exe_dir(&form.game, path.clone());
-                                                cx.notify();
-                                            });
-                                            form.exe_dir = path;
-                                            cx.notify();
-                                        });
-                                    })
-                                    .detach();
-                                }))),
-                        ),
-                ),
-            );
-            form = form.child(widgets::caption(t!("install.offline").into_owned()));
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(widgets::label(t!("install.folder").into_owned()))
+                                .child(widgets::hint(self.exe_dir.display().to_string()).truncate()),
+                        )
+                        .child(change.dim(working)),
+                )
+                .child(widgets::hint(t!("install.offline").into_owned()));
             if self.anti_cheat {
                 form = form.child(
                     Checkbox::new("anticheat")
                         .checked(self.acknowledged)
+                        .disabled(working)
                         .label(t!("install.anticheat").into_owned())
                         .on_click(cx.listener(|form, on: &bool, _, cx| {
                             form.acknowledged = *on;
@@ -266,11 +224,18 @@ impl Render for Form {
                 );
             }
         }
+        if self.no_picker {
+            form = form.child(widgets::alert(t!("error.no_picker").into_owned()));
+        }
         if let Status::Failed(error) = &self.status {
-            form = form.child(div().text_color(theme::ERROR).child(error.clone()));
+            form = form.child(widgets::alert(error.clone()));
+        }
+        if working {
+            form = form.child(widgets::progress(progress as f32 / 1000.));
         }
         let go = if !working {
-            if self.uninstall { t!("uninstall.go") } else { t!("install.go") }.into_owned()
+            let go = if self.uninstall { "uninstall.go" } else { "install.go" };
+            t!(if failed { "install.again" } else { go }).into_owned()
         } else if progress < 1000 {
             t!("install.downloading", percent = progress / 10).into_owned()
         } else if self.uninstall {
@@ -278,27 +243,30 @@ impl Render for Form {
         } else {
             t!("install.running").into_owned()
         };
-        form.child(
-            div()
-                .flex()
-                .justify_end()
-                .gap(px(8.))
+        let uninstall = self.uninstall && !working;
+        form.id("install-form").child(
+            widgets::buttons()
                 .child(
-                    widgets::plate("cancel", false, 40., cx, |button| {
+                    widgets::plate("cancel", false, 42., cx, |button| {
                         button
+                            .min_w(px(140.))
                             .disabled(working)
-                            .label(t!("install.cancel").into_owned())
+                            .labelled(14., t!("install.cancel").into_owned())
                             .on_click(|_, window, cx| window.close_dialog(cx))
-                    }),
+                    })
+                    .dim(working),
                 )
                 .child(
-                    widgets::plate("go", true, 40., cx, |button| {
+                    widgets::plate("go", true, 42., cx, |button| {
                         button
+                            .min_w(px(180.))
                             .disabled(blocked)
-                            .label(go)
+                            .when(uninstall, |b| b.icon(IconName::Trash))
+                            .labelled(14., go)
                             .on_click(cx.listener(|form, _, window, cx| form.start(window, cx)))
                     })
-                    .dim(blocked),
+                    // While it works the label is what matters.
+                    .dim(blocked && !working),
                 ),
         )
     }
@@ -317,22 +285,25 @@ impl Menu {
         let Some(name) = self.state.read(cx).game(&id).map(|g| g.name.clone()) else { return };
         let title =
             if uninstall { t!("uninstall.title", game = name) } else { t!("install.title", game = name) }.into_owned();
-        let (state, scene) = (self.state.clone(), self.scene.clone());
-        let heading = title.clone();
-        let form = cx.new(|cx| Form::new(state, scene, heading.into(), id, uninstall, cx).expect("game checked above"));
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .w(px(520.))
-                .centered()
-                // The form paints its own glass.
-                .p(px(0.))
-                .border_0()
-                .bg(gpui::transparent_black())
-                .shadow(Vec::new())
-                // Closing mid-install would hide the result.
-                .close_button(false)
-                .overlay_closable(false)
-                .child(form.clone())
-        });
+        let state = self.state.clone();
+        let form = cx.new(|cx| Form::new(state, title.into(), id, uninstall, cx).expect("game checked above"));
+        show(form, window, cx);
     }
+}
+
+/// Opens a dialog for a form that is a [`widgets::dialog`].
+pub(super) fn show(form: Entity<impl Render>, window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, move |dialog, _, _| {
+        dialog
+            .w(px(480.))
+            .centered()
+            .p(px(0.))
+            .border_0()
+            .bg(gpui::transparent_black())
+            .shadow(Vec::new())
+            // Closing mid-install would hide the result.
+            .close_button(false)
+            .overlay_closable(false)
+            .child(form.clone())
+    });
 }

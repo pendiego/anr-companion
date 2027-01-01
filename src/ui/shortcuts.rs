@@ -1,16 +1,33 @@
 //! The shortcuts page: click a field, press the key.
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, Keystroke, ParentElement, StatefulInteractiveElement as _, Styled,
-    div, prelude::FluentBuilder as _, px,
+    Context, Div, FontWeight, InteractiveElement as _, IntoElement, Keystroke, ParentElement,
+    StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px,
 };
+use gpui_component::Icon;
+use gpui_kit_assets::IconName;
 use rust_i18n::t;
 
-use super::{Menu, widgets};
+use super::{
+    Menu,
+    material::Plate,
+    widgets::{self, Labelled as _},
+};
 use crate::{
     hotkeys::{self, Action},
     theme,
 };
+
+fn icon(action: Action) -> IconName {
+    match action {
+        Action::ToggleHud => IconName::Eye,
+        Action::OpenMenu => IconName::PanelRightOpen,
+        Action::Record => IconName::CircleDot,
+        Action::Capture => IconName::Camera,
+        Action::Compare => IconName::Columns2,
+        Action::OptiMenu => IconName::SlidersHorizontal,
+    }
+}
 
 fn name(action: Action) -> String {
     widgets::tr(&format!("action.{}", action.id()))
@@ -19,7 +36,6 @@ fn name(action: Action) -> String {
 impl Menu {
     fn start_capture(&mut self, action: Action, cx: &mut Context<Self>) {
         self.capturing = Some(action);
-        self.shortcut_error = None;
         // Global hotkeys would swallow the very keys being captured.
         self.state.update(cx, |state, cx| {
             state.capturing = true;
@@ -57,13 +73,17 @@ impl Menu {
         });
         if let Err(other) = result {
             let key = value.rsplit('+').next().unwrap_or_default();
-            self.shortcut_error = Some((action, t!("shortcuts.conflict", key = key, action = name(other)).into_owned()));
+            self.tell(t!("shortcuts.conflict", key = key, action = name(other)).into_owned(), true, cx);
         }
         self.stop_capture(cx);
     }
 
-    fn shortcut_field(&self, action: Action, value: String, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// What an action is, and the key that does it, to click and change.
+    fn shortcut(&self, action: Action, cx: &mut Context<Self>) -> Div {
+        let state = self.state.read(cx);
         let waiting = self.capturing == Some(action);
+        let taken = state.hotkey_failed.contains(&action);
+        let value = state.config.shortcuts.get(action);
         let text = if waiting {
             t!("shortcuts.press").into_owned()
         } else if value.is_empty() {
@@ -71,54 +91,50 @@ impl Menu {
         } else {
             value.replace('+', " + ")
         };
-        widgets::plate(action.id(), waiting, 36., cx, |button| {
-            button
-                .min_w(px(176.))
-                .accessibility_label(format!("{}: {text}", name(action)))
-                .label(text)
-                .on_click(cx.listener(move |menu, _, _, cx| menu.start_capture(action, cx)))
-        })
+        let button = widgets::ghost(action.id(), !waiting, cx)
+            .w_full()
+            .h(px(48.))
+            .rounded(px(14.))
+            .font_weight(FontWeight::BOLD)
+            .labelled(if waiting { 14. } else { 17. }, text.clone())
+            .accessibility_label(format!("{}: {text}", name(action)))
+            .on_click(cx.listener(move |menu, _, _, cx| menu.start_capture(action, cx)));
+        let key = Plate::new(action.id(), 14., !waiting, button);
+        widgets::surface(20.)
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h(px(180.))
+            .p(px(17.))
+            .flex()
+            .flex_col()
+            .justify_between()
+            .child(Icon::new(icon(action)).size(px(22.)))
+            .child(
+                div()
+                    .child(widgets::label(name(action)).text_size(px(15.)))
+                    .when(taken, |d| d.child(widgets::hint(t!("shortcuts.taken").into_owned()))),
+            )
+            .child(if waiting { key.well() } else { key })
+            .when(waiting, |d| {
+                d.child(div().absolute().inset(px(-1.)).rounded(px(20.)).border_2().border_color(theme::TEXT))
+            })
     }
 
     pub(super) fn shortcuts_page(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = self.state.read(cx);
-        let rows: Vec<_> = Action::ALL
-            .into_iter()
-            .map(|action| {
-                let error = match &self.shortcut_error {
-                    Some((a, error)) if *a == action => Some(error.clone()),
-                    _ => state.hotkey_failed.contains(&action).then(|| t!("shortcuts.taken").into_owned()),
-                };
-                (action, state.config.shortcuts.get(action).to_owned(), error)
-            })
-            .collect();
-        let mut card = widgets::card().flex_none();
-        for (action, value, error) in rows {
-            let field = self.shortcut_field(action, value, cx);
-            card = card.child(
-                widgets::setting_row(name(action), None, field)
-                    .flex_wrap()
-                    .when(!self.over_game, |row| {
-                        row.px(px(8.)).when(action != Action::ALL[0], |row| {
-                            row.border_t_1().border_color(theme::CARD_TOP)
-                        })
-                    })
-                    .when_some(error, |row, error| {
-                        row.child(div().w_full().text_size(px(13.)).text_color(theme::ERROR).child(error))
-                    }),
-            );
-        }
+        let rows = Action::ALL.chunks(3).map(|row| {
+            div().flex_none().flex().gap(px(16.)).children(row.iter().map(|&action| self.shortcut(action, cx)))
+        });
+        let rows: Vec<_> = rows.collect();
         div()
             .id("shortcuts-page")
-            .flex_1()
+            .size_full()
             .min_w_0()
-            .min_h_0()
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(16.))
-            .child(widgets::title(t!("shortcuts.title").into_owned()))
-            .child(widgets::caption(t!("shortcuts.help").into_owned()))
-            .child(card)
+            .child(widgets::page_title(t!("shortcuts.title").into_owned(), t!("shortcuts.help").into_owned()))
+            .children(rows)
     }
 }

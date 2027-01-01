@@ -5,20 +5,18 @@
 const SOFT_WIDTH: usize = 160;
 const INK: [f32; 3] = [16. / 255., 18. / 255., 24. / 255.];
 
-/// What is behind the glass, stretched (or cropped) over the whole window.
+/// What is behind the glass, stretched over the whole window.
 pub struct Backdrop {
     sharp: Vec<u8>,
     size: [usize; 2],
     /// Frosted copy, BGRA.
     soft: Vec<[u8; 4]>,
     soft_size: [usize; 2],
-    /// Crop to the window's aspect ratio instead of stretching.
-    cover: bool,
 }
 
 impl Backdrop {
     /// `None` unless `bgra` is exactly `width × height` pixels, and not a sliver.
-    pub fn new(bgra: Vec<u8>, width: usize, height: usize, cover: bool) -> Option<Backdrop> {
+    pub fn new(bgra: Vec<u8>, width: usize, height: usize) -> Option<Backdrop> {
         if width < 16 || height < 16 || bgra.len() != width * height * 4 {
             return None;
         }
@@ -46,44 +44,7 @@ impl Backdrop {
             soft = blur(&soft, soft_size, 2);
         }
         let soft = soft.into_iter().map(|[r, g, b]| [byte(b), byte(g), byte(r), 255]).collect();
-        Some(Backdrop { sharp: bgra, size: [width, height], soft, soft_size, cover })
-    }
-
-    /// Soft white lights in a dark room, behind the desktop window.
-    pub fn studio() -> Backdrop {
-        const SIZE: [usize; 2] = [320, 200];
-        // (x, y, reach, brightness)
-        const LIGHTS: [(f32, f32, f32, f32); 4] =
-            [(0.10, 0.05, 0.46, 0.62), (0.92, 0.22, 0.34, 0.42), (0.70, 1.0, 0.44, 0.50), (0.20, 0.95, 0.26, 0.26)];
-        let mut pixels = Vec::with_capacity(SIZE[0] * SIZE[1] * 4);
-        for y in 0..SIZE[1] {
-            for x in 0..SIZE[0] {
-                let (u, v) = (x as f32 / SIZE[0] as f32, y as f32 / SIZE[1] as f32);
-                let light: f32 = LIGHTS
-                    .iter()
-                    .map(|(lx, ly, reach, power)| {
-                        let distance = ((u - lx).powi(2) + ((v - ly) * 0.7).powi(2)) / (reach * reach);
-                        power * (-2.2 * distance).exp()
-                    })
-                    .sum();
-                // A trace of blue, so the grey does not look dirty.
-                pixels.extend([byte(0.095 + light), byte(0.082 + light * 0.98), byte(0.078 + light * 0.96), 255]);
-            }
-        }
-        Backdrop::new(pixels, SIZE[0], SIZE[1], true).expect("the buffer has the declared size")
-    }
-
-    /// Window position (0 to 1) → picture position (0 to 1).
-    fn place(&self, at: [f32; 2], window: [f32; 2]) -> [f32; 2] {
-        if !self.cover {
-            return at;
-        }
-        let ratio = (window[0] / window[1]) / (self.size[0] as f32 / self.size[1] as f32);
-        if ratio < 1. {
-            [0.5 + (at[0] - 0.5) * ratio, at[1]]
-        } else {
-            [at[0], 0.5 + (at[1] - 0.5) / ratio]
-        }
+        Some(Backdrop { sharp: bgra, size: [width, height], soft, soft_size })
     }
 
     /// Whether both look the same through frosted glass: a paused game needs no new frame.
@@ -92,8 +53,8 @@ impl Backdrop {
             && self.soft.iter().zip(&other.soft).all(|(a, b)| (0..3).all(|c| a[c].abs_diff(b[c]) < 2))
     }
 
-    fn shape(&self) -> ([usize; 2], [usize; 2], bool) {
-        (self.size, self.soft_size, self.cover)
+    fn shape(&self) -> ([usize; 2], [usize; 2]) {
+        (self.size, self.soft_size)
     }
 }
 
@@ -153,8 +114,6 @@ pub struct Look {
     pub tint: f32,
     /// How dark the very edge is.
     pub rim: f32,
-    /// Light added all over.
-    pub lift: f32,
     /// Colour kept from what is behind, on the flat part. The edge keeps all of it.
     pub color: f32,
 }
@@ -225,7 +184,7 @@ struct Ray {
 pub struct Lens {
     rays: Vec<Ray>,
     size: [usize; 2],
-    shape: ([usize; 2], [usize; 2], bool),
+    shape: ([usize; 2], [usize; 2]),
 }
 
 impl Lens {
@@ -303,7 +262,7 @@ impl Ray {
         let clear = smooth(0.1, 0.7, slope);
         let place = |bend: f32| {
             let [x, y] = [0, 1].map(|i| pane.origin[i] + at[i] - normal[i] * bulge * bend);
-            backdrop.place([x / pane.window[0], y / pane.window[1]], pane.window)
+            [x / pane.window[0], y / pane.window[1]]
         };
         let [w, h] = backdrop.size;
         let sharp = Tap::new(place(look.bend), backdrop.size);
@@ -319,7 +278,7 @@ impl Ray {
             // Neutral in the middle, true at the edge.
             color: byte(look.color + (1. - look.color) * clear),
             tint: byte(look.tint + (look.rim - look.tint) * smooth(0.15, 1., slope)),
-            light: byte(look.lift + 0.07 * slope.powi(6)),
+            light: byte(0.07 * slope.powi(6)),
             alpha: if pane.radius > 0. { byte(0.5 - distance * density) } else { 255 },
         }
     }

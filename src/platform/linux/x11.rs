@@ -17,8 +17,10 @@ use x11rb::{
         randr::ConnectionExt as _,
         res::{ClientIdMask, ClientIdSpec, ConnectionExt as _},
         shape::{ConnectionExt as _, SK, SO},
+        xtest::ConnectionExt as _,
         xproto::{
-            AtomEnum, ClientMessageEvent, ClipOrdering, ConnectionExt as _, EventMask, InputFocus, MapState, PropMode,
+            AtomEnum, ClientMessageEvent, ClipOrdering, ConnectionExt as _, EventMask, InputFocus, KEY_PRESS_EVENT,
+            KEY_RELEASE_EVENT, MapState, PropMode,
         },
     },
     rust_connection::RustConnection,
@@ -30,6 +32,11 @@ x11rb::atom_manager! {
         _NET_ACTIVE_WINDOW,
         _NET_WM_PID,
     }
+}
+
+/// Whether there is a server to draw on. `DISPLAY` may also name one that is gone.
+pub fn display_works() -> bool {
+    x11rb::connect(None).is_ok()
 }
 
 pub(super) struct Server {
@@ -145,6 +152,48 @@ pub fn restore_foreground(game: u32) {
         let _ = server.x.send_event(false, server.root(), managers, ask);
     }
     let _ = server.x.flush();
+}
+
+/// What X calls a key, by its Windows code.
+fn keysym(key: u16) -> Option<u32> {
+    Some(match key {
+        // F1 to F24.
+        0x70..=0x87 => 0xFFBE + u32::from(key - 0x70),
+        0x30..=0x39 => key.into(),
+        0x41..=0x5A => u32::from(key) + 0x20,
+        0x08 | 0x09 | 0x0D | 0x13 | 0x1B => 0xFF00 + u32::from(key),
+        0x20 => 0x20,
+        0x21 => 0xFF55,
+        0x22 => 0xFF56,
+        0x23 => 0xFF57,
+        0x24 => 0xFF50,
+        0x25..=0x28 => 0xFF51 + u32::from(key - 0x25),
+        0x2C => 0xFF61,
+        0x2D => 0xFF63,
+        0x2E => 0xFFFF,
+        0x91 => 0xFF14,
+        _ => return None,
+    })
+}
+
+/// Presses a key, by its Windows code, for the game that just got the keyboard back. Held like a finger would: ANR
+/// looks at the keyboard once a frame.
+pub fn press(key: u16) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        let (server, sym) = (server()?, keysym(key)?);
+        let setup = server.x.setup();
+        let count = setup.max_keycode - setup.min_keycode + 1;
+        let keys = server.x.get_keyboard_mapping(setup.min_keycode, count).ok()?.reply().ok()?;
+        let at = keys.keysyms.chunks(keys.keysyms_per_keycode.into()).position(|syms| syms.contains(&sym))?;
+        let code = setup.min_keycode + at as u8;
+        for kind in [KEY_PRESS_EVENT, KEY_RELEASE_EVENT] {
+            server.x.xtest_fake_input(kind, code, CURRENT_TIME, NONE, 0, 0, 0).ok()?;
+            server.x.flush().ok()?;
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        Some(())
+    });
 }
 
 /// GPUI knows one display: the X screen, over every monitor.

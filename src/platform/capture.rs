@@ -195,7 +195,7 @@ fn run(window: WindowHandleRaw, stop: &AtomicBool, latest: &Mutex<Option<Arc<Bac
                 pixels
             };
             let _ = frame.Close();
-            if let Some(backdrop) = Backdrop::new(pixels, small_width as usize, small_height as usize, false)
+            if let Some(backdrop) = Backdrop::new(pixels, small_width as usize, small_height as usize)
                 && !shown.as_ref().is_some_and(|shown| shown.resembles(&backdrop))
                 && let Ok(mut latest) = latest.lock()
             {

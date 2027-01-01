@@ -13,13 +13,16 @@ use std::{
 
 use anr_companion::{
     config::{Config, Position},
-    game,
+    game, hotkeys,
     platform::{self, APP_ID, Capture, Driver, Shell, ShellEvent, TrayLabels},
     report,
     selfupdate,
     state::AppState,
     theme,
-    ui::{Menu, hud},
+    ui::{
+        Menu,
+        hud::{self, Tip},
+    },
     updater::{self, Latest},
 };
 use gpui::{
@@ -27,12 +30,14 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowHandle, WindowKind, WindowOptions, point, px,
     size,
 };
-use gpui_component::{Root, TitleBar, WindowExt as _};
+use gpui_component::{Root, TitleBar};
 use rust_i18n::t;
 
 rust_i18n::i18n!("locales", fallback = "en");
 
 const TICK: Duration = Duration::from_millis(100);
+/// How long a tip stays.
+const TIP: Duration = Duration::from_secs(7);
 /// How often to look for a new ANR, in ticks: 6 hours, or 5 minutes while offline.
 const CHECK: u64 = 6 * 60 * 60 * 10;
 const RETRY: u64 = 5 * 60 * 10;
@@ -44,6 +49,7 @@ struct MenuWindow {
     generation: u64,
 }
 
+/// The overlay or a tip.
 struct HudWindow {
     handle: Option<AnyWindowHandle>,
     placement: HudPlacement,
@@ -52,6 +58,8 @@ struct HudWindow {
 
 #[derive(PartialEq)]
 struct HudPlacement {
+    /// What to show instead of the overlay.
+    tip: Option<Tip>,
     display: Option<DisplayId>,
     area: Option<Bounds<gpui::Pixels>>,
     size: Size<gpui::Pixels>,
@@ -63,7 +71,12 @@ struct Controller {
     shell: Shell,
     menu: Option<MenuWindow>,
     driver: Option<Driver>,
-    hud: Option<HudWindow>,
+    /// The overlay, then the tip.
+    huds: [Option<HudWindow>; 2],
+    tip: Option<(Tip, Instant)>,
+    /// The game that was told which keys there are.
+    greeted: Option<u32>,
+    recording: bool,
     me: Weak<RefCell<Controller>>,
     generation: u64,
     /// The game's window, for placing the HUD and giving focus back.
@@ -107,9 +120,43 @@ impl Controller {
             state.dismiss_menu = false;
             cx.notify();
         });
+        let state = self.state.read(cx);
+        let changed = state.current.as_ref().is_some_and(|current| state.restart_needed.contains(&current.0));
+        let key = self.state.update(cx, |state, _| state.press.take());
         if over_game && let Some(game) = self.game_window {
             platform::restore_foreground(game);
+            if let Some(key) = key.and_then(|chord| hotkeys::vk(&chord)) {
+                platform::press(key);
+            }
+            if changed {
+                self.tip = Some((Tip::Saved, Instant::now()));
+            }
         }
+    }
+
+    /// The first time the window closes, a word about where the app went.
+    fn farewell(&mut self, cx: &mut App) {
+        if self.quitting || self.state.read(cx).config.tray_notice_shown {
+            return;
+        }
+        let me = self.me.clone();
+        cx.spawn(async move |cx| {
+            // Asks the desktop: not on the UI thread.
+            let tray = cx.background_spawn(async { platform::has_tray() }).await;
+            let Some(me) = me.upgrade() else { return };
+            let mut me = me.borrow_mut();
+            // Unless the window is back already.
+            if me.menu.is_none() {
+                me.tip = Some((Tip::Closed { tray }, Instant::now()));
+                me.stale.set(true);
+            }
+        })
+        .detach();
+        self.state.update(cx, |state, cx| {
+            state.config.tray_notice_shown = true;
+            state.save_config();
+            cx.notify();
+        });
     }
 
     fn open_menu(&mut self, over_game: bool, cx: &mut App) {
@@ -171,25 +218,6 @@ impl Controller {
                 }
                 menu
             });
-            if !over_game {
-                // The first close explains where the app went.
-                window.on_window_should_close(cx, move |window, cx| {
-                    if state.read(cx).config.tray_notice_shown {
-                        return true;
-                    }
-                    state.update(cx, |state, _| {
-                        state.config.tray_notice_shown = true;
-                        state.save_config();
-                    });
-                    window.open_alert_dialog(cx, |dialog, _, _| {
-                        dialog.description(t!("tray.notice").into_owned()).on_ok(|_, window, _| {
-                            window.remove_window();
-                            true
-                        })
-                    });
-                    false
-                });
-            }
             cx.new(|cx| Root::new(menu, window, cx))
         });
         self.generation += 1;
@@ -228,25 +256,54 @@ impl Controller {
         .detach();
     }
 
-    /// Creates, moves or destroys the HUD window so it matches the state.
-    fn sync_hud(&mut self, cx: &mut App) {
+    /// Where something of this size goes on the game's screen.
+    fn placement(&self, tip: Option<Tip>, cx: &App) -> HudPlacement {
         let state = self.state.read(cx);
-        let wanted = state.hud_visible().then(|| HudPlacement {
-            display: self.game_window.and_then(platform::display_of),
-            // The game may move to another monitor.
-            area: self
-                .game_window
-                .and_then(platform::display_of)
-                .and_then(|id| cx.find_display(id))
-                .or_else(|| cx.primary_display())
-                .map(|screen| platform::area(self.game_window, screen.bounds())),
-            size: hud::window_size(&state.metrics, &state.config.hud, Instant::now()),
-            position: state.config.hud.position,
-        });
-        if self.hud.as_ref().map(|h| &h.placement) == wanted.as_ref() {
+        let hud = &state.config.hud;
+        let size = match &tip {
+            Some(tip) => tip.window_size(cx),
+            None => hud::window_size(&state.metrics, hud, Instant::now(), cx),
+        };
+        let position = tip.as_ref().map_or(hud.position, |tip| tip.position(hud.position));
+        // The game may move to another monitor. The tray is on the main one.
+        let game = self.game_window.filter(|_| !matches!(tip, Some(Tip::Closed { .. })));
+        let display = game.and_then(platform::display_of);
+        let screen = display.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display());
+        HudPlacement { tip, display, area: screen.map(|screen| platform::area(game, screen.bounds())), size, position }
+    }
+
+    /// Says what there is to say now and then: which keys there are, that a recording began.
+    fn sync_tip(&mut self, cx: &App) {
+        let state = self.state.read(cx);
+        let keys = &state.config.shortcuts;
+        let playing = state.current.as_ref().filter(|_| state.hud_visible()).map(|current| current.1);
+        let recording = state.metrics.recording_since.is_some();
+        if std::mem::replace(&mut self.recording, recording) != recording && recording && !keys.record.is_empty() {
+            self.tip = Some((Tip::Recording(keys.record.clone()), Instant::now()));
+        } else if playing.is_some() && self.greeted != playing {
+            self.greeted = playing;
+            let tip = Tip::Keys { menu: keys.open_menu.clone(), overlay: keys.toggle_hud.clone() };
+            self.tip = Some((tip, Instant::now()));
+        }
+    }
+
+    /// Creates, moves or destroys the windows of the overlay and the tip so they match the state.
+    fn sync_huds(&mut self, cx: &mut App) {
+        self.sync_tip(cx);
+        let visible = self.state.read(cx).hud_visible();
+        let overlay = visible.then(|| self.placement(None, cx));
+        let tip = self.tip.as_ref().map(|tip| &tip.0);
+        let tip = tip.filter(|tip| visible || matches!(tip, Tip::Closed { .. })).cloned();
+        let tip = tip.map(|tip| self.placement(Some(tip), cx));
+        self.sync_hud(0, overlay, cx);
+        self.sync_hud(1, tip, cx);
+    }
+
+    fn sync_hud(&mut self, slot: usize, wanted: Option<HudPlacement>, cx: &mut App) {
+        if self.huds[slot].as_ref().map(|h| &h.placement) == wanted.as_ref() {
             return;
         }
-        if let Some(window) = self.hud.take().and_then(|h| h.handle) {
+        if let Some(window) = self.huds[slot].take().and_then(|h| h.handle) {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         }
         let Some(placement) = wanted else { return };
@@ -277,20 +334,20 @@ impl Controller {
             window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         };
-        let state = self.state.clone();
+        let (state, tip) = (self.state.clone(), placement.tip.clone());
         let opened = cx.open_window(options, move |window, cx| {
             platform::make_click_through(window);
-            cx.new(|cx| hud::HudView::new(state, cx))
+            cx.new(|cx| hud::HudView::new(state, tip, cx))
         });
         self.generation += 1;
         let (me, generation) = (self.me.clone(), self.generation);
-        self.hud = Some(HudWindow { handle: None, placement, generation });
+        self.huds[slot] = Some(HudWindow { handle: None, placement, generation });
         cx.spawn(async move |cx| {
             let opened = opened.await;
             cx.update(|cx| {
                 let Some(me) = me.upgrade() else { return };
                 let mut me = me.borrow_mut();
-                match (opened, me.hud.as_mut().filter(|h| h.generation == generation)) {
+                match (opened, me.huds[slot].as_mut().filter(|h| h.generation == generation)) {
                     (Ok(window), Some(hud)) => hud.handle = Some(window.into()),
                     (Ok(window), None) => {
                         let _ = window.update(cx, |_, window, _| window.remove_window());
@@ -306,7 +363,8 @@ impl Controller {
     fn handle(&mut self, event: ShellEvent, cx: &mut App) {
         match event {
             ShellEvent::ToggleHud => self.state.update(cx, |state, cx| {
-                state.hud_on = !state.hud_on;
+                state.config.hud.hidden ^= true;
+                state.save_config();
                 cx.notify();
             }),
             ShellEvent::OpenMenu => {
@@ -402,7 +460,7 @@ impl Controller {
     fn sync(&mut self, cx: &mut App) {
         let state = self.state.read(cx);
         let failed = self.shell.register(platform::wanted(&state.config.shortcuts, state.focused, state.capturing));
-        self.shell.set_tray(&tray_labels(), state.hud_on);
+        self.shell.set_tray(&tray_labels(), !state.config.hud.hidden);
         let autostart = state.config.start_with_windows;
         if failed != state.hotkey_failed {
             self.state.update(cx, |state, cx| {
@@ -417,24 +475,27 @@ impl Controller {
             }
             self.autostart = Some(autostart);
         }
-        self.sync_hud(cx);
+        self.sync_huds(cx);
     }
 }
 
 fn run(controller: Rc<RefCell<Controller>>, cx: &mut App) {
     cx.spawn(async move |cx| {
         for tick in 0u64.. {
-            // The full list, only when the games change or the menu opens.
+            // The full list, only when the games change or the menu opens. On Linux also every few seconds: a game
+            // on Wayland or inside gamescope never comes to the front of our X server.
             let games = cx.update(|cx| controller.borrow().state.read(cx).games.len());
-            if controller.borrow().scanned != Some(games) {
+            let look = cfg!(target_os = "linux") && tick % 50 == 0;
+            if look || controller.borrow().scanned != Some(games) {
                 let all = cx.background_spawn(async { game::processes() }).await;
                 cx.update(|cx| {
                     let mut controller = controller.borrow_mut();
                     let state = controller.state.read(cx);
                     let processes = all.into_iter().filter(|(_, exe)| state.is_game(exe)).collect();
-                    controller.processes = processes;
-                    controller.scanned = Some(games);
-                    controller.processes_changed(cx);
+                    if controller.scanned.replace(games) != Some(games) || controller.processes != processes {
+                        controller.processes = processes;
+                        controller.processes_changed(cx);
+                    }
                 });
             }
             cx.update(|cx| {
@@ -443,7 +504,7 @@ fn run(controller: Rc<RefCell<Controller>>, cx: &mut App) {
                     controller.handle(event, cx);
                 }
                 let state = controller.state.clone();
-                controller.quitting |= state.read(cx).restart;
+                controller.quitting |= state.read(cx).restart || state.read(cx).quit;
                 if controller.quitting {
                     let updating = &state.read(cx).updating;
                     if updating.as_ref().is_none_or(|u| u.progress.load(Ordering::Relaxed) < 1000) {
@@ -491,6 +552,10 @@ fn run(controller: Rc<RefCell<Controller>>, cx: &mut App) {
                         selfupdate::next(&state, cx);
                     }
                 }
+                if controller.tip.as_ref().is_some_and(|tip| tip.1.elapsed() > TIP) {
+                    controller.tip = None;
+                    controller.stale.set(true);
+                }
                 if controller.stale.replace(false) {
                     controller.sync(cx);
                 }
@@ -535,8 +600,12 @@ fn log_to_file() {
 fn main() {
     // GPUI would run without any window, and without saying so.
     #[cfg(target_os = "linux")]
-    if std::env::var_os("DISPLAY").is_none_or(|display| display.is_empty()) {
-        eprintln!("ANR Companion needs X11 or Xwayland.");
+    if !platform::display_works() {
+        rust_i18n::set_locale(Config::load(&Config::default_path()).0.language.locale());
+        let why = t!("error.no_display");
+        eprintln!("{why}");
+        // Most people start it from a menu, where nobody sees that line.
+        platform::notify(&t!("app.name"), &why);
         std::process::exit(1);
     }
     // Before an update can rename the file.
@@ -575,7 +644,10 @@ fn main() {
                 shell,
                 menu: None,
                 driver,
-                hud: None,
+                huds: [None, None],
+                tip: None,
+                greeted: None,
+                recording: false,
                 me: Weak::new(),
                 generation: 0,
                 game_window: None,
@@ -600,6 +672,9 @@ fn main() {
                 if let Some(over_game) = closed.map(|m| m.over_game) {
                     controller.menu = None;
                     controller.menu_closed(over_game, cx);
+                    if !over_game {
+                        controller.farewell(cx);
+                    }
                 }
             })
             .detach();

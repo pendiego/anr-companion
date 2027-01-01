@@ -107,7 +107,7 @@ fn run(window: u32, stop: &AtomicBool, latest: &Latest) -> Result<(), Box<dyn Er
             let mut pixels = image.data;
             // The fourth byte of a window without transparency is whatever was there.
             pixels.iter_mut().skip(3).step_by(4).for_each(|alpha| *alpha = 255);
-            if let Some(backdrop) = Backdrop::new(pixels, small_width.into(), small_height.into(), false)
+            if let Some(backdrop) = Backdrop::new(pixels, small_width.into(), small_height.into())
                 && !shown.as_ref().is_some_and(|shown| shown.resembles(&backdrop))
                 && let Ok(mut latest) = latest.lock()
             {

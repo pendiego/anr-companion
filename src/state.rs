@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashSet,
-    io,
+    fs, io,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -12,9 +12,11 @@ use rust_i18n::t;
 use crate::{
     compat::{self, Compat},
     config::{Config, ManualGame},
+    covers,
     game::{self, Field, Game, InstallKind},
     gpu::{self, Card, Reading},
     hotkeys::{self, Action},
+    ini,
     install::{Package, Plan},
     report,
     selfupdate::SelfUpdate,
@@ -38,19 +40,21 @@ pub struct AppState {
     pub config: Config,
     config_path: PathBuf,
     pub games: Vec<Game>,
+    /// The launchers' libraries were read: an empty list is really empty.
+    pub searched: bool,
     /// Ids of games with a process alive.
     pub running: HashSet<String>,
     /// Id and pid of the running game that has ANR.
     pub current: Option<(String, u32)>,
     /// The current game's window is in front.
     pub focused: bool,
-    /// The F11 switch.
-    pub hud_on: bool,
     pub metrics: Metrics,
     /// Whether the current game is using DirectX 12 or Vulkan, once known.
     api_now: Option<bool>,
     /// The same for ANR's library.
     loaded: Option<Loaded>,
+    /// Why the overlay cannot show over the current game, as a locale key.
+    pub hidden: Option<&'static str>,
     monitor: Option<Monitor>,
     pub card: Option<Card>,
     /// What the card's driver said last.
@@ -59,6 +63,8 @@ pub struct AppState {
     pub restart_needed: HashSet<String>,
     /// The shortcuts page is waiting for a key: global hotkeys must let it through.
     pub capturing: bool,
+    /// A key for the game, once it has the keyboard back.
+    pub press: Option<String>,
     /// Asks the menu over the game to close itself, with its animation.
     pub dismiss_menu: bool,
     pub hotkey_failed: HashSet<Action>,
@@ -66,13 +72,27 @@ pub struct AppState {
     pub app_update: SelfUpdate,
     /// The user asked to start the new app.
     pub restart: bool,
+    /// The user asked to leave.
+    pub quit: bool,
     pub updating: Option<Updating>,
     /// Games whose last update did not work; they wait for the next check.
     pub update_failed: HashSet<String>,
     /// Errors waiting to be shown.
     pub notices: Vec<String>,
+    /// Good news waiting to be shown.
+    pub done: Option<String>,
     /// Games whose Wine prefix was seen to since they last ran.
     allowed: HashSet<String>,
+}
+
+/// What to do about a reason of [`AppState::silence`], short enough for the overlay. A locale key.
+pub fn advice(why: &str) -> &'static str {
+    match why {
+        "warning.override" => "hud.reopen",
+        "warning.refused" => "hud.close",
+        "warning.no_way" | "warning.anti_cheat" => "hud.never",
+        _ => "hud.inactive_help",
+    }
 }
 
 /// Windows paths ignore case.
@@ -101,26 +121,30 @@ impl AppState {
             config,
             config_path,
             games: Vec::new(),
+            searched: false,
             running: HashSet::new(),
             current: None,
             focused: false,
-            hud_on: true,
             metrics: Metrics::default(),
             api_now: None,
             loaded: None,
+            hidden: None,
             monitor: None,
             card: None,
             driver: Reading::default(),
             restart_needed: HashSet::new(),
             capturing: false,
+            press: None,
             dismiss_menu: false,
             hotkey_failed: HashSet::new(),
             latest: Latest::Unknown,
             app_update: SelfUpdate::default(),
             restart: false,
+            quit: false,
             updating: None,
             update_failed: HashSet::new(),
             notices: invalid.then(|| t!("error.config").into_owned()).into_iter().collect(),
+            done: None,
             allowed: HashSet::new(),
         }
     }
@@ -152,6 +176,7 @@ impl AppState {
 
     pub fn set_games(&mut self, games: Vec<Game>) {
         self.games = games;
+        self.searched = true;
         for game in &mut self.games {
             let known = self.config.games.get(&game.id).and_then(|g| g.exe_dir.clone());
             if let Some(dir) = known.filter(|d| d.is_dir()) {
@@ -166,27 +191,60 @@ impl AppState {
         }
     }
 
-    /// Returns the new game's id.
-    pub fn add_game(&mut self, root: PathBuf) -> Option<String> {
-        // Processes show resolved paths.
-        #[cfg(target_os = "linux")]
-        let root = std::fs::canonicalize(&root).unwrap_or(root);
-        let name = root.file_name().map_or_else(|| root.display().to_string(), |n| n.to_string_lossy().into_owned());
-        let Some(game) = Game::inspect(None, name.clone(), root.clone(), None, true) else {
-            self.notices.push(t!("games.no_exe").into_owned());
-            return None;
-        };
-        let id = game.id.clone();
-        if self.game(&id).is_none() {
-            self.config.manual_games.push(ManualGame { name, root, exe_dir: None });
-            self.save_config();
-            self.games.push(game);
-            self.games.sort_by_cached_key(|g| g.name.to_lowercase());
-            if self.hud_enabled(&id) {
-                self.adopt(&id);
+    /// Where the pictures the user chose are.
+    fn covers(&self) -> PathBuf {
+        self.config_path.with_file_name("covers")
+    }
+
+    /// Whether the user chose this game's cover.
+    pub fn own_cover(&self, id: &str) -> Option<PathBuf> {
+        Some(self.covers().join(self.config.games.get(id)?.cover.as_ref()?))
+    }
+
+    /// The picture of a game: the user's, or its launcher's.
+    pub fn cover(&self, game: &Game) -> Option<PathBuf> {
+        self.own_cover(&game.id).or_else(|| game.cover.clone())
+    }
+
+    /// Gives a game a cover of the user's, as [`covers::copy`] makes it. Without one, its launcher's is back.
+    pub fn set_cover(&mut self, id: &str, picture: Option<&[u8]>) {
+        let folder = self.covers();
+        // By its content: another picture is another file, and no window shows the old one.
+        let name = picture.map(|bytes| format!("{}.jpg", covers::hash(bytes)));
+        if let (Some(bytes), Some(name)) = (picture, &name) {
+            let path = folder.join(name);
+            if let Err(error) = fs::create_dir_all(&folder).and_then(|()| ini::write_atomic(&path, bytes)) {
+                self.notices.push(save_error(&path, &error));
+                return;
             }
         }
-        Some(id)
+        let old = std::mem::replace(&mut self.config.games.entry(id.to_owned()).or_default().cover, name);
+        self.save_config();
+        // Two games may have the same one.
+        if let Some(old) = old.filter(|old| self.config.games.values().all(|game| game.cover.as_ref() != Some(old))) {
+            let _ = fs::remove_file(folder.join(old));
+        }
+    }
+
+    /// The game in the library that `picked` already is.
+    pub fn known(&self, picked: &Game) -> Option<&Game> {
+        self.games.iter().find(|game| game.covers(picked))
+    }
+
+    /// Adds what [`Game::picked`] found. Returns its id, or the id of the same game if it was there already.
+    pub fn add_game(&mut self, game: Game) -> String {
+        if let Some(known) = self.known(&game) {
+            return known.id.clone();
+        }
+        let id = game.id.clone();
+        self.config.manual_games.push(ManualGame { name: game.name.clone(), root: game.root.clone(), exe_dir: None });
+        self.save_config();
+        self.games.push(game);
+        self.games.sort_by_cached_key(|g| g.name.to_lowercase());
+        if self.hud_enabled(&id) {
+            self.adopt(&id);
+        }
+        id
     }
 
     /// Applies the global shortcuts to an install and takes over its overlay.
@@ -215,7 +273,8 @@ impl AppState {
         let fresh =
             Game::inspect(Some(g.id.clone()), g.name.clone(), g.root.clone(), Some(g.exe_dir.clone()), g.manual);
         if let Some(fresh) = fresh {
-            self.games[old] = fresh;
+            let Game { launch, prefix, cover, .. } = self.games[old].clone();
+            self.games[old] = Game { launch, prefix, cover, ..fresh };
         }
         if self.current.as_ref().is_some_and(|c| c.0 == id) {
             self.set_current(None);
@@ -330,13 +389,35 @@ impl AppState {
     }
 
     /// The library ANR comes through, as Wine names it.
-    fn library(game: &Game) -> Option<String> {
+    pub fn library(game: &Game) -> Option<String> {
         let name = game::entry(&game.exe_dir, game.kind)?.to_ascii_lowercase();
         Some(name.strip_suffix(".dll").map_or_else(|| name.clone(), str::to_owned))
     }
 
     fn prefix_of(&self, game: &Game) -> Option<PathBuf> {
         wine::prefix(game, self.config.games.get(&game.id).and_then(|g| g.prefix.as_deref()))
+    }
+
+    /// Whether ANR waits for the game's first start: that is what makes its Wine prefix.
+    pub fn awaits_start(&self, game: &Game) -> bool {
+        cfg!(target_os = "linux") && Self::library(game).is_some() && self.prefix_of(game).is_none()
+    }
+
+    /// What to set where the game is started, each as `NAME=value`.
+    pub fn variables(&self, game: &Game) -> Vec<String> {
+        let mut out = Vec::new();
+        if game.on_steam() && self.awaits_start(game) {
+            out.extend(Self::library(game).map(|dll| format!("WINEDLLOVERRIDES=\"{dll}=n,b\"")));
+        }
+        if self.current.as_ref().is_some_and(|current| current.0 == game.id) {
+            if self.hidden == Some("game.overlay_wayland") && self.hud_enabled(&game.id) {
+                out.push("PROTON_ENABLE_WAYLAND=0".into());
+            }
+            if self.metrics.silent && self.silence() == "warning.dlss_hidden_linux" {
+                out.push("PROTON_FORCE_NVAPI=1".into());
+            }
+        }
+        out
     }
 
     /// Takes back the line this app added to a game's prefix. A prefix in use keeps it for later.
@@ -485,6 +566,7 @@ impl AppState {
         self.metrics = Metrics::default();
         self.api_now = None;
         self.loaded = None;
+        self.hidden = None;
         self.focused = false;
         self.current = current;
     }
@@ -526,7 +608,7 @@ impl AppState {
         }
         #[cfg(target_os = "linux")]
         if let Some(id) = self.inspectable(exe).filter(|g| !g.id.starts_with("steam:")).map(|g| g.id.clone())
-            && let Some(prefix) = crate::platform::variable(pid, "WINEPREFIX").map(PathBuf::from)
+            && let Some(prefix) = crate::platform::wine_prefix(pid)
         {
             let entry = self.config.games.entry(id).or_default();
             if entry.prefix.as_ref() != Some(&prefix) {
@@ -534,6 +616,11 @@ impl AppState {
                 self.save_config();
                 news = true;
             }
+        }
+        #[cfg(target_os = "linux")]
+        if self.current.as_ref().is_some_and(|current| current.1 == pid) {
+            let hidden = crate::platform::hidden(pid, modules);
+            news |= std::mem::replace(&mut self.hidden, hidden) != hidden;
         }
         let modern = compat::modern_api(modules);
         if let Some(modern) = modern.filter(|&modern| modern || settled) {
@@ -626,7 +713,8 @@ impl AppState {
                 Compat::Works | Compat::Unknown => false,
             });
         if metrics.silent {
-            metrics.warning = Some(t!(self.silence()).into_owned());
+            let why = self.silence();
+            (metrics.warning, metrics.advice) = (Some(t!(why).into_owned()), Some(advice(why)));
         }
         metrics.load = self.driver.load;
         let changed = metrics != self.metrics || metrics.recording_since.is_some();
@@ -642,6 +730,6 @@ impl AppState {
     }
 
     pub fn hud_visible(&self) -> bool {
-        self.hud_on && self.focused && self.current.as_ref().is_some_and(|(id, _)| self.hud_enabled(id))
+        !self.config.hud.hidden && self.focused && self.current.as_ref().is_some_and(|(id, _)| self.hud_enabled(id))
     }
 }

@@ -3,16 +3,22 @@
 mod capture;
 mod desktop;
 mod driver;
+mod launchers;
 mod portal;
 mod process;
 mod x11;
 
 pub use capture::Capture;
-pub use desktop::{Instance, app_file, asset, exec_argument, install_menu_entry, set_autostart, single_instance};
+pub use desktop::{
+    Instance, app_file, asset, exec_argument, has_tray, install_menu_entry, notify, set_autostart, single_instance,
+};
 pub use driver::{Driver, Meter, card};
+pub use launchers::{games_of, launcher_games, shortcuts};
 pub(super) use portal::Portal;
-pub use process::{environment_readable, exe_of, modules, variable, wineserver_runs};
-pub use x11::{area, display_of, foreground, make_click_through, restore_foreground, take_focus};
+pub use process::{
+    environment_readable, exe_of, hidden, modules, outside, processes, variable, wine_prefix, wineserver_runs,
+};
+pub use x11::{area, display_of, display_works, foreground, make_click_through, press, restore_foreground, take_focus};
 
 pub type WindowHandleRaw = u32;
 

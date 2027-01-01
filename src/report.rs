@@ -18,7 +18,10 @@ use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{gpu::Card, selfupdate::VERSION};
+use crate::{
+    gpu::Card,
+    selfupdate::{VERSION, newer},
+};
 
 /// Where reports go. It only lets one send, so it can sit in a public program.
 const DSN: &str = "https://fa36e0b12f8811612d482afe6f24dae3@o4512697561776128.ingest.us.sentry.io/4512697572851712";
@@ -35,6 +38,12 @@ pub fn set_enabled(on: bool) {
 /// Sent with each report: many failures belong to one card or driver.
 pub fn set_card(card: &Card) {
     let _ = CARD.set(format!("{} ({})", card.name, card.driver));
+}
+
+/// Whether somebody who last used version `seen` still has to hear about reports: they came in 0.1.4, and only
+/// new users take the tour that asks. Settings from before 0.1.2 name no version.
+pub fn never_asked(seen: &str) -> bool {
+    seen.is_empty() || newer("v0.1.4", seen)
 }
 
 /// What a report has, where it goes and how to see it, for the user. The same page is on GitHub.

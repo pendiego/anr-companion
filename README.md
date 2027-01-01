@@ -23,7 +23,7 @@
   <a href="#contribute">Contribute</a>
 </p>
 
-![Games library with the Play button, feature switches, and frame generation settings for the selected game](docs/games.webp)
+![Library with a cover for each game: some ready to play with ANR, one running, and others to install, verify or avoid](docs/games.webp)
 
 > [!IMPORTANT]
 > Use ANR Companion only with single-player or offline games.
@@ -32,11 +32,13 @@
 
 ## Features
 
-- **One library:** Your Steam games are already there. Add any other game by its folder.
+- **One library:** Your Steam games are already there, each with the next thing to do: play, install, update or verify. On Linux, so are the ones from Heroic, Lutris and Bottles. Add any other game by its folder, and see what the app found in it first.
+- **Covers:** The app uses the ones your launchers already have on your PC, and never downloads any. Choose your own with **Change cover** on the game's page.
 - **One-click ANR:** Install, update, and remove ANR. The app finds the right folder and the right package.
 - **Settings for each game:** Super resolution, ray reconstruction, frame generation, quality, and OptiScaler.
 - **Compatibility check:** See whether ANR works in a game, and why it is not running when it is not.
-- **Overlay:** FPS, 1% low, ANR cost, and a live frame-time graph over the game.
+- **Overlay:** A number, a pill or a card over the game, with FPS, 1% low, ANR cost and a live frame-time graph.
+- **Menu in the game:** One key opens a panel at the side, to change the features, the multiplier and the overlay, or to record and capture frames, without leaving the game.
 - **Made for your card:** Load, temperature, and power of NVIDIA, AMD, and Intel cards. Options that cannot work on your card are hidden.
 
 ## Get started
@@ -44,7 +46,7 @@
 ANR needs a game with DirectX 12 or Vulkan, and one of these cards or a newer one: GeForce GTX 16 or RTX 20, Radeon RX 5000, Intel Arc or Core Ultra.
 
 1. Download `anr-companion.exe` from the [latest release](https://github.com/pendiego/anr-companion/releases/latest). Keep it in a folder you can write to, and run it.
-2. In **Games**, select a game. If it is missing, use **Add game** and pick its folder.
+2. In **Games**, select a game. The filters at the top show only the ones with ANR, or the ones without. If yours is missing, [add it](#add-a-game).
 3. Select **Install ANR** and choose a version.
 4. Turn on the features you want and select **Play**.
 
@@ -52,12 +54,25 @@ If the page does not know yet whether ANR works in a game, play it for a minute 
 
 **ANR 2.0** is the latest official release. **ANR 1.0** is the last beta (FG V.B20): it only generates frames and gets no updates. These names come from this app, not from Apex. To switch, uninstall ANR from the game first.
 
+### Add a game
+
+Select **Add game** and choose the folder where the game is installed. The app searches it, up to 9 levels down, and shows you what it found before adding anything:
+
+| It looks for | Why |
+| --- | --- |
+| The game's `.exe` | ANR goes into its folder. Launchers and installers do not count. |
+| `nvngx_dlss*.dll` and `sl.interposer.dll` | These are the DLSS files. ANR takes the place of DLSS, so without them it may not work. |
+
+Choose the game's main folder, not just the one with the `.exe`. Unreal Engine games keep DLSS far from it, in `Engine/Plugins`.
+
+When you play with the app open, it also sees which `.dll` files the game loads, and corrects the folder if the game runs from another one. It leaves games with an anti-cheat alone.
+
 ### On Linux
 
 > [!NOTE]
 > The Linux files and the error reports come with the next release, 0.1.4. Until then, you can [build the app yourself](#build-and-test).
 
-For games that run through Proton or Wine, from Steam, Lutris, Heroic, Bottles or a folder. Download one of these from the [latest release](https://github.com/pendiego/anr-companion/releases/latest):
+For games that run through Proton or Wine. The library has your games from Steam, Heroic, Lutris and Bottles, also when the launcher is a Flatpak, and the Windows games you added to Steam yourself. **Play** starts each one in its own launcher. Download one of these from the [latest release](https://github.com/pendiego/anr-companion/releases/latest):
 
 | File | How to run it |
 | --- | --- |
@@ -67,10 +82,11 @@ For games that run through Proton or Wine, from Steam, Lutris, Heroic, Bottles o
 
 It needs X11 or Xwayland, and works on a Steam Deck in Desktop Mode only.
 
-- **Proton must load ANR.** The app sets this up in the game's Wine prefix. A Steam game you never started has none yet: start it once, or copy the launch option the game's page shows. Start a game from Lutris, Heroic or Bottles once with the app open.
-- **Play** on a game that is not from Steam uses `umu-run`, or else `wine`.
-- **No overlay** in games on Wine's Wayland driver or inside gamescope. Installing and settings still work.
-- **GNOME** shows the tray icon only with the AppIndicator extension. Without it, start the app again to open the window.
+- **Proton must load ANR.** The app sets this up in the game's Wine prefix. A game you never started has none yet: start it once and close it, with the app open. For a Steam game, you can also copy the launch option its page shows, and ANR loads the first time already.
+- **Play** on a game you added by its folder uses `umu-run`, or else `wine`.
+- **No overlay** in games on Wine's Wayland driver or inside gamescope. The game's page tells you when that is the case, shows the live numbers, and has the setting that brings the overlay back on Wayland. Installing and settings work as usual.
+- **GNOME** shows the tray icon only with the AppIndicator extension. Without it, start the app again to open the window, and use **Quit** in **Settings** to leave.
+- **Add game** and **Change cover** need a file picker, which comes with your desktop. Without one, install `xdg-desktop-portal-gtk`.
 
 ## Overlay
 
@@ -80,8 +96,12 @@ Select **Borderless Window** in the game's display settings, or the overlay cann
 | --- | --- |
 | <kbd>F11</kbd> | Show or hide the overlay in the game. |
 | <kbd>Ctrl</kbd> + <kbd>F11</kbd> | Open the menu over the game or on the desktop. |
+| <kbd>F6</kbd> | Start or stop a recording. |
+| <kbd>F7</kbd> | Capture frames. |
 
-Change the keys in **Shortcuts**, and the style, position, size, and metrics in **Overlay**.
+The menu over the game starts as a panel at the side. **All settings** opens the rest.
+
+Change the keys in **Shortcuts**, and the look, position, size, and metrics in **Overlay**. There are three looks: **Minimal** is only the FPS, **Pill** adds the multiplier, 1% low and ANR cost, and **Card** has everything. **Hidden** stays until you change it or press the key.
 
 ![Overlay preview with sample FPS, frame generation multiplier, and ANR cost in the upper-right corner](docs/overlay.webp)
 
@@ -91,7 +111,7 @@ The numbers come from ANR's logs. The FPS with frame generation is calculated: t
 
 The game's page tells you why ANR is not running, and which driver settings get in its way. If ANR is in the wrong folder or the game refuses it, the app repairs it after you close the game. In a game with an anti-cheat, it changes nothing until you select **Fix**.
 
-The options in bold are under **OptiScaler** on the game's page. Turn them on only when you have the problem.
+The options in bold are in the **OptiScaler** tab of the game's page. Turn them on only when you have the problem.
 
 | Problem | What to do |
 | --- | --- |

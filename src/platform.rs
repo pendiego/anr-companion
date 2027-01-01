@@ -71,6 +71,7 @@ mod windows_impl {
         ffi::{OsString, c_void},
         os::windows::ffi::OsStringExt as _,
         path::PathBuf,
+        time::Duration,
     };
 
     use gpui::{Bounds, DisplayId, Pixels, Window};
@@ -99,10 +100,16 @@ mod windows_impl {
                     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, SetEvent, WaitForSingleObject,
                 },
             },
-            UI::WindowsAndMessaging::{
-                GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, SWP_FRAMECHANGED,
-                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW,
-                SetWindowPos, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+            UI::{
+                Input::KeyboardAndMouse::{
+                    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC,
+                    MapVirtualKeyW, SendInput, VIRTUAL_KEY,
+                },
+                WindowsAndMessaging::{
+                    GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, SWP_FRAMECHANGED,
+                    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW,
+                    SetWindowPos, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+                },
             },
         },
         core::{HSTRING, Interface as _, PWSTR, w},
@@ -260,6 +267,24 @@ mod windows_impl {
         let _ = unsafe { SetForegroundWindow(hwnd(window)) };
     }
 
+    /// Presses a key for the game that just got the keyboard back. Held like a finger would: ANR looks at the keyboard
+    /// once a frame.
+    pub fn press(key: u16) {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            for flags in [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP] {
+                // SAFETY: the structure is the keyboard's, as its type says, and its size is given.
+                unsafe {
+                    let code = MapVirtualKeyW(key.into(), MAPVK_VK_TO_VSC) as u16;
+                    let ki = KEYBDINPUT { wVk: VIRTUAL_KEY(key), wScan: code, dwFlags: flags, ..Default::default() };
+                    let input = INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } };
+                    SendInput(&[input], size_of::<INPUT>() as i32);
+                }
+                std::thread::sleep(Duration::from_millis(80));
+            }
+        });
+    }
+
     /// The same id GPUI gives this monitor.
     pub fn display_of(window: WindowHandleRaw) -> Option<DisplayId> {
         // SAFETY: `MONITOR_DEFAULTTONEAREST` always yields a monitor.
@@ -275,6 +300,11 @@ mod windows_impl {
     /// The release asset that replaces it.
     pub fn asset() -> Option<&'static str> {
         Some("anr-companion.exe")
+    }
+
+    /// Whether there is somewhere to show the tray icon.
+    pub fn has_tray() -> bool {
+        true
     }
 
     pub fn set_autostart(on: bool) -> std::io::Result<()> {
