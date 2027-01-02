@@ -4,6 +4,8 @@ A Windows and Linux app in Rust and GPUI. It installs Apex Neural Rendering (ANR
 
 `README.md` is the short presentation, and `docs/guide.md` tells users how everything works. Every file in `src/` starts with a `//!` that tells what it is for: read those before you open a whole file.
 
+**Pull requests from outside:** `CONTRIBUTING.md` is all we ask of them, and "Rules" below protects the users in every change. "Before you call it done" and "Git and releases" are the maintainers' work: a contributor may do any part of it, and the maintainers do the rest before they merge.
+
 ## Commands
 
 Everything runs in a container on Linux. The first run builds the image.
@@ -47,7 +49,7 @@ IMAGE=linux dev/run.sh dev/e2e.sh
 - **The `.ini` files own the game options.** Never copy one into the app's own settings. Edit them through `src/ini.rs`, which keeps comments and order.
 - **Nothing about the user leaves the PC except through `src/report.rs`,** which scrubs it and only sends when asked to. The covers in `src/covers.rs` come from the PC for the same reason. `docs/error-reports.md` and its Portuguese copy promise the user what a report has: change them together with it. The reports are in the Sentry project `anr-companion`.
 - **Every write to disk that belongs to the app's state goes through `src/state.rs`.**
-- **Text lives in `locales/app.yml`,** in `en` and `pt-BR`, in that order. A test checks it. Write for a player, not for a programmer.
+- **Text lives in `locales/app.yml`,** in `en` and `pt-BR`, in that order. A test checks it. Write for a player, not for a programmer. A contributor who does not speak Portuguese repeats the English in `pt-BR`, and the maintainers translate it before they merge.
 - **System code lives in `src/platform.rs` (Windows) and `src/platform/linux/`.** Whatever the rest of the app calls has to exist in both, with the same signature.
 - **On Windows, load system libraries with `platform::driver::library`,** from System32 only. The app often sits in Downloads, next to who knows what.
 - **Only read the graphics driver.** Never change one of its settings.

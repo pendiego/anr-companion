@@ -71,9 +71,7 @@ ANR comes from its official releases, and the app checks each download. The app 
 
 ## Contribute
 
-[Open an issue](https://github.com/pendiego/anr-companion/issues/new) with the game, what happened, and your card and driver. Ideas are welcome too.
-
-The app's text is in [`locales/app.yml`](locales/app.yml). For code, you need Docker on Linux: [`AGENTS.md`](AGENTS.md) has the commands and rules. Open an issue before a large change or a new language, and say what you tested in the pull request.
+Bug reports, ideas, translations and code are all welcome. [Open an issue](https://github.com/pendiego/anr-companion/issues/new) with the game, what happened, and your card and driver, or just send a pull request. [How to contribute](CONTRIBUTING.md) is a short read.
 
 Follow [@pendieg0 on X](https://x.com/pendieg0) for news.
 
