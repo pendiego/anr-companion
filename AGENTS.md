@@ -38,7 +38,7 @@ IMAGE=linux dev/run.sh dev/e2e.sh
 ## Before you call it done
 
 - Logic changed: run its tests in `tests/logic.rs`.
-- Interface changed: render the screens and look at the images, in both languages and at the small size. `*-install-dialog.png` and `*-add-*.png` differ on every run, because they show a temporary path.
+- Interface changed: render the screens and look at the images, in every language and at the small size. `*-install-dialog.png` and `*-add-*.png` differ on every run, because they show a temporary path.
 - `src/platform.rs` or `src/platform/` changed: build for Windows. The Linux tests do not compile the Windows code.
 - `src/platform/linux/`, focus or window code changed: run `dev/e2e.sh`.
 - The app's window does not open under Wine. Test programs without a window do run there: build them with `cargo xwin test --no-run`.
@@ -47,9 +47,9 @@ IMAGE=linux dev/run.sh dev/e2e.sh
 ## Rules
 
 - **The `.ini` files own the game options.** Never copy one into the app's own settings. Edit them through `src/ini.rs`, which keeps comments and order.
-- **Nothing about the user leaves the PC except through `src/report.rs`,** which scrubs it and only sends when asked to. The covers in `src/covers.rs` come from the PC for the same reason. `docs/error-reports.md` and its Portuguese copy promise the user what a report has: change them together with it. The reports are in the Sentry project `anr-companion`.
+- **Nothing about the user leaves the PC except through `src/report.rs`,** which scrubs it and only sends when asked to. The covers in `src/covers.rs` come from the PC for the same reason. `docs/error-reports.md` and its translations promise the user what a report has: change them together with it. The reports are in the Sentry project `anr-companion`.
 - **Every write to disk that belongs to the app's state goes through `src/state.rs`.**
-- **Text lives in `locales/app.yml`,** in `en` and `pt-BR`, in that order. A test checks it. Write for a player, not for a programmer. A contributor who does not speak Portuguese repeats the English in `pt-BR`, and the maintainers translate it before they merge.
+- **Text lives in `locales/app.yml`,** in `en`, `pt-BR` and `de`, in that order. A test checks it. German is optional: without a text, or the `.de.md` of a page in `docs/`, the app shows the English one. Write for a player, not for a programmer. A contributor who does not speak Portuguese repeats the English in `pt-BR`, and the maintainers translate it before they merge.
 - **System code lives in `src/platform.rs` (Windows) and `src/platform/linux/`.** Whatever the rest of the app calls has to exist in both, with the same signature.
 - **On Windows, load system libraries with `platform::driver::library`,** from System32 only. The app often sits in Downloads, next to who knows what.
 - **Only read the graphics driver.** Never change one of its settings.

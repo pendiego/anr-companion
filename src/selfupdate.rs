@@ -29,6 +29,7 @@ pub enum SelfUpdate {
 pub fn notes(locale: &str) -> &'static str {
     match locale {
         "pt-BR" => include_str!(concat!("../docs/releases/v", env!("CARGO_PKG_VERSION"), ".pt-BR.md")),
+        "de" => include_str!(env!("GERMAN_NOTES")),
         _ => include_str!(concat!("../docs/releases/v", env!("CARGO_PKG_VERSION"), ".md")),
     }
 }

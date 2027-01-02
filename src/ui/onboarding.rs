@@ -551,7 +551,7 @@ impl Menu {
             )
             // Where nothing else follows, the words stay clear of the buttons.
             .when(step == 1 || step == 2, |d| d.pb(px(80. * fit - 36.)))
-            .when(step == 0, |d| d.child(rise(t, words + 0.16).mt(px(16.)).w(px(320.)).child(self.language_picker(cx))))
+            .when(step == 0, |d| d.child(rise(t, words + 0.16).mt(px(16.)).w(px(360.)).child(self.language_picker(cx))))
             // Asked once, off until the user says otherwise.
             .when(step == LAST, |d| {
                 let what = widgets::plate("tour-explain-reports", false, 32., cx, |button| {

@@ -1196,6 +1196,7 @@ fn config_sets_an_invalid_file_aside() {
     assert!(Config::load(&path).0.onboarded);
 }
 
+/// German may lag behind: the app shows the English text instead.
 #[test]
 fn locales_have_the_same_keys() {
     let text = fs::read_to_string(manifest().join("locales/app.yml")).unwrap();
@@ -1207,7 +1208,28 @@ fn locales_have_the_same_keys() {
         }
     }
     for (key, locales) in keys {
-        assert_eq!(locales, ["en", "pt-BR"], "{key}");
+        assert!(matches!(locales[..], ["en", "pt-BR"] | ["en", "pt-BR", "de"]), "{key}: {locales:?}");
+    }
+}
+
+/// A lost `%{name}` would show a sentence with a hole in it.
+#[test]
+fn translations_keep_the_placeholders() {
+    let text = fs::read_to_string(manifest().join("locales/app.yml")).unwrap();
+    let marks = |text: &str| {
+        let mut found: Vec<_> = text.match_indices("%{").map(|(at, _)| text[at..].split_inclusive('}').next().unwrap())
+            .chain(text.matches("\\n"))
+            .map(str::to_owned)
+            .collect();
+        found.sort();
+        found
+    };
+    let mut english = Vec::new();
+    for line in text.lines().filter(|l| l.starts_with("  ")) {
+        if line.starts_with("  en:") {
+            english = marks(line);
+        }
+        assert_eq!(marks(line), english, "{line}");
     }
 }
 
@@ -1396,7 +1418,7 @@ fn glass_ignores_a_paused_game() {
 }
 
 #[test]
-fn release_notes_say_the_same_in_both_languages() {
+fn release_notes_say_the_same_in_every_language() {
     use anr_companion::selfupdate::notes;
     assert_ne!(notes("en"), notes("pt-BR"));
     let shape = |path: &std::path::Path| {
@@ -1405,7 +1427,8 @@ fn release_notes_say_the_same_in_both_languages() {
     };
     for entry in fs::read_dir(manifest().join("docs/releases")).unwrap() {
         let path = entry.unwrap().path();
-        if let Some(english) = path.to_str().unwrap().strip_suffix(".pt-BR.md") {
+        let name = path.to_str().unwrap();
+        if let Some(english) = name.strip_suffix(".pt-BR.md").or_else(|| name.strip_suffix(".de.md")) {
             assert_eq!(shape(&path), shape(format!("{english}.md").as_ref()), "{english}");
         }
     }
