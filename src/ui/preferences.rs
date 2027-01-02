@@ -211,6 +211,7 @@ impl Menu {
         let options = [
             (Language::En, "English".into()),
             (Language::PtBr, "Português".into()),
+            (Language::De, "Deutsch".into()),
             (Language::System, t!("preferences.system").into_owned().into()),
         ];
         let pick = move |language, _: &mut Window, cx: &mut App| {
@@ -246,8 +247,14 @@ impl Menu {
     pub(super) fn preferences_page(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let room = self.room(window);
         let wide = room > 800.;
-        let languages_width = if room > 1000. { 300. } else { 264. };
         let languages = self.language_picker(cx);
+        let language = t!("preferences.language").into_owned();
+        // In a narrow card the languages do not fit next to their label.
+        let languages = if room > 1000. {
+            widgets::setting_row(language, None, div().w(px(360.)).child(languages))
+        } else {
+            div().flex().flex_col().gap(px(8.)).child(widgets::label(language)).child(languages)
+        };
         let state = self.state.read(cx);
         let config = &state.config;
         let (autostart, auto_update, auto_update_app) =
@@ -291,11 +298,7 @@ impl Menu {
         });
         let general = widgets::card(t!("preferences.general").into_owned())
             .child(widgets::line())
-            .child(widgets::setting_row(
-                t!("preferences.language").into_owned(),
-                None,
-                div().w(px(languages_width)).child(languages),
-            ))
+            .child(languages)
             .child(widgets::line())
             .child(self.setting(
                 "autostart",

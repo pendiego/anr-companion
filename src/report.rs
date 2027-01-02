@@ -50,6 +50,7 @@ pub fn never_asked(seen: &str) -> bool {
 pub fn explained(locale: &str) -> &'static str {
     let page = match locale {
         "pt-BR" => include_str!("../docs/error-reports.pt-BR.md"),
+        "de" => include_str!(env!("GERMAN_REPORTS")),
         _ => include_str!("../docs/error-reports.md"),
     };
     // The window has the title already.

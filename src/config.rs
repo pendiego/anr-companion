@@ -16,6 +16,8 @@ pub enum Language {
     System,
     #[serde(rename = "pt-BR")]
     PtBr,
+    #[serde(rename = "de")]
+    De,
     #[default]
     #[serde(rename = "en")]
     En,
@@ -25,9 +27,13 @@ impl Language {
     pub fn locale(self) -> &'static str {
         match self {
             Self::PtBr => "pt-BR",
+            Self::De => "de",
             Self::En => "en",
-            Self::System if sys_locale::get_locale().is_some_and(|l| l.starts_with("pt")) => "pt-BR",
-            Self::System => "en",
+            Self::System => match sys_locale::get_locale().as_deref().and_then(|l| l.get(..2)) {
+                Some("pt") => "pt-BR",
+                Some("de") => "de",
+                _ => "en",
+            },
         }
     }
 }

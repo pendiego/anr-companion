@@ -273,7 +273,7 @@ impl Harness {
 #[test]
 fn screens() {
     let mut h = Harness::new("screens");
-    for language in [Language::PtBr, Language::En] {
+    for language in [Language::PtBr, Language::De, Language::En] {
         let lang = language.locale();
         let state = h.state(language);
         for (w, ht) in [(1200., 800.), (880., 600.)] {
@@ -568,7 +568,7 @@ fn motion() {
 #[test]
 fn onboarding() {
     let mut h = Harness::new("onboarding");
-    for (language, still) in [(Language::PtBr, false), (Language::En, true)] {
+    for (language, still) in [(Language::PtBr, false), (Language::De, true), (Language::En, true)] {
         let state = h.state(language);
         h.cx.update(|cx| {
             cx.set_reduce_motion(still);
@@ -669,7 +669,7 @@ fn cards() {
         ("arc", card(gpu::INTEL, 0xE20B, "Intel(R) Arc(TM) B580 Graphics"), vec!["FPS Limiter"]),
     ];
     for (language, (vendor, card, clashes)) in
-        [Language::PtBr, Language::En].into_iter().flat_map(|l| vendors.iter().map(move |v| (l, v)))
+        [Language::PtBr, Language::De, Language::En].into_iter().flat_map(|l| vendors.iter().map(move |v| (l, v)))
     {
         let lang = language.locale();
         let state = h.state(language);
@@ -698,7 +698,7 @@ fn cards() {
         h.cx.update(|cx| state.update(cx, |state, _| state.config.hud.style = HudStyle::Card));
         h.menu(&format!("{lang}-{vendor}-overlay"), &state, (1200., 1000.), false, |menu, _, cx| menu.go(Page::Overlay, cx));
     }
-    for language in [Language::PtBr, Language::En] {
+    for language in [Language::PtBr, Language::De, Language::En] {
         let lang = language.locale();
         let state = h.state(language);
         h.cx.update(|cx| state.update(cx, |state, _| {
@@ -734,7 +734,7 @@ fn add_game() {
     }
     file("Retro/retro.exe");
     file("Tools/setup.exe");
-    for language in [Language::PtBr, Language::En] {
+    for language in [Language::PtBr, Language::De, Language::En] {
         let lang = language.locale();
         let state = h.state(language);
         let known = h.root.join(format!("games-{language:?}/Cyberpunk 2077"));
@@ -849,7 +849,7 @@ fn long_list() {
 #[test]
 fn library() {
     let mut h = Harness::new("library");
-    for language in [Language::PtBr, Language::En] {
+    for language in [Language::PtBr, Language::De, Language::En] {
         let lang = language.locale();
         let state = h.state(language);
         h.cx.update(|cx| state.update(cx, |state, _| state.set_games(Vec::new())));
@@ -956,7 +956,7 @@ fn covers() {
     let vivid = paint("vivid.png", [[250., 190., 40.], [200., 30., 70.]]);
     let broken = h.root.join("broken.jpg");
     fs::write(&broken, b"not a picture").unwrap();
-    for language in [Language::PtBr, Language::En] {
+    for language in [Language::PtBr, Language::De, Language::En] {
         let lang = language.locale();
         let state = h.state(language);
         state_running(&mut h, &state);
@@ -998,7 +998,7 @@ fn covers() {
 fn detection() {
     use anr_companion::steam::Play;
     let mut h = Harness::new("detection");
-    for language in [Language::PtBr, Language::En] {
+    for language in [Language::PtBr, Language::De, Language::En] {
         let lang = language.locale();
         let state = h.state(language);
         for case in [
@@ -1074,7 +1074,7 @@ fn detection() {
 fn detection_fixes() {
     use anr_companion::steam::Play;
     let mut h = Harness::new("fixes");
-    for language in [Language::PtBr, Language::En] {
+    for language in [Language::PtBr, Language::De, Language::En] {
         let lang = language.locale();
         for case in ["old-card", "never", "protected", "single", "overlay"] {
             let state = h.state(language);
@@ -1153,7 +1153,7 @@ fn tip_returns_after_uninstall() {
 #[test]
 fn live_adjustment() {
     let mut h = Harness::new("live-adjustment");
-    for language in [Language::PtBr, Language::En] {
+    for language in [Language::PtBr, Language::De, Language::En] {
         let state = h.state(language);
         state_running(&mut h, &state);
         h.cx.update(|cx| state.update(cx, |s, _| {
@@ -1167,7 +1167,7 @@ fn live_adjustment() {
 fn controller_panel() {
     use anr_companion::pad::{PadKind, send};
     let mut h = Harness::new("controller");
-    for lang in [Language::En, Language::PtBr] {
+    for lang in [Language::En, Language::PtBr, Language::De] {
         let state = h.state(lang);
         state_running(&mut h, &state);
         for pad in [PadKind::Xbox, PadKind::PlayStation] {
@@ -1219,7 +1219,7 @@ fn controller_panel() {
 fn controller_settings() {
     use anr_companion::pad::{PadKind, send};
     let mut h = Harness::new("controller-settings");
-    for language in [Language::En, Language::PtBr] {
+    for language in [Language::En, Language::PtBr, Language::De] {
         let state = h.state(language);
         state_running(&mut h, &state);
         h.cx.update(|cx| state.update(cx, |s, _| {

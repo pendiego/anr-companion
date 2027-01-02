@@ -6,7 +6,7 @@
 
 <p align="center">
   Install, tune, and monitor <a href="https://apexcompute.com/neural-rendering">Apex Neural Rendering (ANR)</a> for each of your games.<br>
-  For Windows and <a href="#linux-experimental">Linux (experimental)</a>. In English and Brazilian Portuguese.
+  For Windows and <a href="#linux-experimental">Linux (experimental)</a>. In English, Brazilian Portuguese and German.
 </p>
 
 <p align="center">
